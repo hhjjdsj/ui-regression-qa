@@ -119,7 +119,13 @@ fs.writeFileSync(
   configPath,
   `\uFEFF${JSON.stringify({
     pages: [
-      { path: '/needs-wait.html', waitFor: '.late-target', wait: 100 },
+      {
+        path: '/needs-wait.html',
+        waitFor: '.late-target',
+        waitExpression: 'window.__QA_READY__ === true',
+        wait: 100,
+        assertions: [{ name: 'delayed content is present', selector: '.late-target', count: 1, textIncludes: 'Content arrived' }],
+      },
       { path: '/good.html' },
       {
         path: '/interactive.html',
@@ -163,7 +169,12 @@ assert.deepEqual(delayed.flags, {}, `delayed fixture should be clean once the se
 assert.equal(delayed.waitFor.selector, '.late-target');
 assert.equal(delayed.waitFor.found, true);
 assert.equal(delayed.waitFor.error, null);
-pass('BOM-prefixed --config with per-page selector wait');
+assert.equal(delayed.waitExpression.expression, 'window.__QA_READY__ === true');
+assert.equal(delayed.waitExpression.found, true);
+assert.equal(delayed.waitExpression.error, null);
+assert.equal(delayed.assertions.length, 1);
+assert.equal(delayed.assertions[0].ok, true);
+pass('BOM-prefixed --config with per-page selector and expression waits');
 
 const noSelector = resultFor(configReport, '/good.html');
 assert.equal(noSelector.waitFor, null);

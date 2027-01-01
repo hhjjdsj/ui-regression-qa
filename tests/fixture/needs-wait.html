@@ -21,6 +21,7 @@
       p.className = 'late-target';
       p.textContent = 'Content arrived after the load event.';
       document.getElementById('late-host').append(p);
+      window.__QA_READY__ = true;
     }, 600);
   </script>
 </body>

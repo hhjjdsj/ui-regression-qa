@@ -117,10 +117,11 @@ Typical additions:
 ### Waiting for late content
 
 - `--wait-for <selector>` waits until the element exists, is visible, and has a non-zero box before continuing. `--wait-for-timeout <ms>` defaults to 15000. A selector that never appears is recorded as a `waitFor` flag.
+- `--wait-expression <js>` waits until a JavaScript expression evaluates truthy. `--wait-expression-timeout <ms>` defaults to 15000. Exceptions during polling are retried; a final failure is recorded as a `waitExpression` flag. The expression runs in the page context and is trusted configuration, not sandboxed input. Use it for an application readiness signal such as `window.__APP_READY__ === true` when a selector is not enough.
 - `--network-idle <ms>` waits until no **Fetch or XHR** request has been in flight for `<ms>`. Requests with HTTP status 400 or above are treated as finished once their headers arrive, even when the page does not consume the error body. Images, fonts, media, worker scripts, and other background requests are intentionally ignored so lazy-loading pages do not hang the audit. `--network-idle-timeout <ms>` defaults to 10000 and a timeout is a note, not a hard flag.
-- Use `--wait-for` for DOM state that arrives through a worker or another channel the Fetch/XHR tracker cannot see. A selector wait and network idle can be combined; selector wait runs first.
+- Use `--wait-for` or a readiness expression for DOM state that arrives through a worker or another channel the Fetch/XHR tracker cannot see. Selector and expression waits can combine with network idle; they run selector, expression, then network idle, then the extra `--wait`.
 
-`--wait-for` applies to every page in the main matrix unless a page config overrides it. Use a config for pages that need different waits:
+`--wait-for` and `--wait-expression` apply to every page in the main matrix unless a page config overrides them. Use a config for pages that need different waits:
 
 ```json
 {
@@ -140,9 +141,9 @@ node "<path-to-ui-regression-qa>/assets/browser-qa.mjs" `
   --out qa-report.json
 ```
 
-`--config` accepts either the page array or an object with a `pages` array. Each entry requires `path` and may set `waitFor`, `wait` (milliseconds), `steps`, and `assertions`. Entry-level values override the global `--wait-for` and `--wait`; `"waitFor": null` disables a global selector for that page. Entries from `--page` and `--config` are combined.
+`--config` accepts either the page array or an object with a `pages` array. Each entry requires `path` and may set `waitFor`, `waitExpression`, `wait` (milliseconds), `steps`, and `assertions`. Entry-level values override the global `--wait-for`, `--wait-expression`, and `--wait`; `"waitFor": null` or `"waitExpression": null` disables the corresponding global wait for that page. Entries from `--page` and `--config` are combined.
 
-`--focus-page` samples use the first size and theme, plus the global `--wait` and network-idle settings; they do not consume per-page selector waits, steps, or assertions.
+`--focus-page` samples use the first size and theme, plus the global `--wait` and network-idle settings; they do not consume global or per-page `waitFor`/`waitExpression` settings, steps, or assertions.
 
 ### Interaction steps
 
@@ -231,17 +232,20 @@ These conditions verify rendered DOM, URL, and title only. They do not verify AP
 
 ## Example report fields
 
-Each combination records the page/final URL, size, theme, selector and network-idle wait results, step outcomes, assertion results, screenshot paths, CLS and its source entries, overflow metrics, DOM baseline summary, row-click point coverage, active dialog count, axe violations, and uncaught exceptions. `summary.flaggedResults` lists the combinations with hard flags.
+Each combination records the page/final URL, size, theme, selector/expression/network-idle wait results, network diagnostics, step outcomes, assertion results, screenshot paths, CLS and its source entries, overflow metrics, DOM baseline summary, row-click point coverage, active dialog count, axe violations, and uncaught exceptions. `summary.flaggedResults` lists the combinations with hard flags.
+
+Network diagnostics are in `result.network`: `httpErrorCount`, `failedCount`, and capped `httpErrors` / `failed` samples with URL, type, method, status or error text. They cover all request types, including images and APIs, and are **diagnostics, not hard flags by default**; local static builds and expected API errors would otherwise create noise. A canceled request is marked with `canceled: true`. Inspect them, or validate the specific API/data behavior with site-owned tests.
 
 ## Tests
 
-Run the smoke suite locally with Node 22+ and Edge/Chrome installed:
+Run the suites locally with Node 22+ and Edge/Chrome installed:
 
 ```sh
 node tests/smoke.mjs
+node tests/reliability.mjs
 ```
 
-The fixtures include a clean page, a broken page, a page whose content arrives after `load`, and an interactive page. The suite checks clean/broken flags, row-click coverage, screenshots, a BOM-prefixed per-page config with a selector wait, interaction steps that open a dialog and fill/press/click it, passing semantic assertions, and separate hard flags for a step and an assertion that fail. GitHub Actions runs the same commands on Ubuntu with Node 22.
+`smoke.mjs` covers clean/broken flags, row-click coverage, screenshots, a BOM-prefixed per-page config with selector/expression waits, interaction steps, passing semantic assertions, and separate hard flags for failing steps/assertions. `reliability.mjs` covers selector/expression timeouts, the global readiness expression, HTTP error diagnostics, and fail-fast config validation. GitHub Actions runs both on Ubuntu with Node 22.
 
 ## Files
 
@@ -256,8 +260,8 @@ The fixtures include a clean page, a broken page, a page whose content arrives a
 | `references/field-notes.md` | False positives, calibration, and fixes that held up |
 | `references/ze-map-site.md` | Concrete recipe for the ZE map site |
 | `assets/LICENSE-axe-core.txt` | axe-core license text |
-| `tests/` | Smoke fixture pages and `tests/smoke.mjs` |
-| `.github/workflows/ci.yml` | GitHub Actions smoke test |
+| `tests/` | Fixture pages, `tests/smoke.mjs`, and `tests/reliability.mjs` |
+| `.github/workflows/ci.yml` | GitHub Actions smoke and reliability tests |
 
 ## Notes
 

@@ -76,9 +76,12 @@ Late content and per-page waits:
   --network-idle-timeout <ms>  Maximum network-idle wait. Default: 10000.
   --wait-for <selector>    Wait until the selector is visible on every page. Default: none.
   --wait-for-timeout <ms>  Maximum selector wait. Default: 15000.
+  --wait-expression <js>   Wait until a JavaScript expression is truthy, e.g.
+                           window.__APP_READY__ === true. Default: none.
+  --wait-expression-timeout <ms>  Maximum expression wait. Default: 15000.
   --config <file>          JSON page list for per-page waits. Accepts a page array or
-                           {"pages": [...]}; each entry may have path, waitFor, wait, steps,
-                           and assertions.
+                           {"pages": [...]}; each entry may have path, waitFor,
+                           waitExpression, wait, steps, and assertions.
                            Example: [{"path":"/","waitFor":".ready","steps":[
                              {"type":"click","selector":".menu-button"}]}]
                            Steps: click (selector[, index]), waitFor (selector[, timeoutMs]),
@@ -268,7 +271,14 @@ function normalizeAssertion(input, label) {
 function normalizePage(input, label) {
   if (typeof input === 'string') {
     if (!input.trim()) fatal(`${label} must be a non-empty path.`);
-    return { path: input, waitFor: undefined, wait: undefined, steps: [], assertions: [] };
+    return {
+      path: input,
+      waitFor: undefined,
+      waitExpression: undefined,
+      wait: undefined,
+      steps: [],
+      assertions: [],
+    };
   }
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     fatal(`${label} must be a path string or an object with a path.`);
@@ -289,6 +299,12 @@ function normalizePage(input, label) {
       fatal(`${label}.wait must be a non-negative number of milliseconds.`);
     }
   }
+  let waitExpression;
+  if (Object.prototype.hasOwnProperty.call(input, 'waitExpression')) {
+    if (input.waitExpression === null || input.waitExpression === '') waitExpression = null;
+    else if (typeof input.waitExpression === 'string') waitExpression = input.waitExpression.trim() || null;
+    else fatal(`${label}.waitExpression must be a JavaScript expression string or null.`);
+  }
   let steps = [];
   if (Object.prototype.hasOwnProperty.call(input, 'steps')) {
     if (!Array.isArray(input.steps)) fatal(`${label}.steps must be an array.`);
@@ -299,7 +315,7 @@ function normalizePage(input, label) {
     if (!Array.isArray(input.assertions)) fatal(`${label}.assertions must be an array.`);
     assertions = input.assertions.map((assertion, index) => normalizeAssertion(assertion, `${label}.assertions[${index}]`));
   }
-  return { path: input.path, waitFor, wait, steps, assertions };
+  return { path: input.path, waitFor, waitExpression, wait, steps, assertions };
 }
 
 function loadConfigPages(file) {
@@ -328,6 +344,8 @@ const WAIT_MS = numberArg('--wait', 2500);
 const LOAD_TIMEOUT_MS = numberArg('--load-timeout', 30000, 1000);
 const WAIT_FOR = (arg('--wait-for', null) || '').trim() || null;
 const WAIT_FOR_TIMEOUT_MS = numberArg('--wait-for-timeout', 15000, 1000);
+const WAIT_EXPRESSION = (arg('--wait-expression', null) || '').trim() || null;
+const WAIT_EXPRESSION_TIMEOUT_MS = numberArg('--wait-expression-timeout', 15000, 1000);
 const NETWORK_IDLE_MS = numberArg('--network-idle', 0);
 const NETWORK_IDLE_TIMEOUT_MS = numberArg('--network-idle-timeout', 10000, 1000);
 const FOCUS_PAGES = argsOf('--focus-page');
@@ -649,7 +667,11 @@ async function connectCdp(cdpBase) {
   const pending = new Map();
   const loadWaiters = new Set();
   const inFlight = new Map();
-  const state = { exceptions: [] };
+  const networkRequests = new Map();
+  const state = {
+    exceptions: [],
+    network: { failed: [], httpErrors: [], failedCount: 0, httpErrorCount: 0 },
+  };
 
   ws.addEventListener('message', (event) => {
     const message = JSON.parse(event.data);
@@ -666,16 +688,46 @@ async function connectCdp(cdpBase) {
       loadWaiters.clear();
     } else if (message.method === 'Network.requestWillBeSent') {
       const request = message.params.request || {};
-      if (!NETWORK_IDLE_TYPES.has(message.params.type || '')) return;
-      inFlight.set(message.params.requestId, {
+      const type = message.params.type || '';
+      const requestInfo = {
         url: String(request.url || '').slice(0, 300),
-        type: message.params.type || '',
+        type,
         method: request.method || '',
-      });
+      };
+      networkRequests.set(message.params.requestId, requestInfo);
+      if (NETWORK_IDLE_TYPES.has(type)) inFlight.set(message.params.requestId, requestInfo);
     } else if (message.method === 'Network.responseReceived') {
-      const status = Number(message.params.response?.status || 0);
-      if (status >= 400) inFlight.delete(message.params.requestId);
-    } else if (message.method === 'Network.loadingFinished' || message.method === 'Network.loadingFailed') {
+      const response = message.params.response || {};
+      const status = Number(response.status || 0);
+      if (status >= 400) {
+        const requestInfo = networkRequests.get(message.params.requestId);
+        state.network.httpErrorCount += 1;
+        if (state.network.httpErrors.length < 50) {
+          state.network.httpErrors.push({
+            url: String(requestInfo?.url || response.url || '').slice(0, 300),
+            type: requestInfo?.type || message.params.type || '',
+            method: requestInfo?.method || '',
+            status,
+          });
+        }
+        inFlight.delete(message.params.requestId);
+      }
+    } else if (message.method === 'Network.loadingFailed') {
+      const requestInfo = networkRequests.get(message.params.requestId);
+      if (requestInfo) {
+        state.network.failedCount += 1;
+        if (state.network.failed.length < 50) {
+          state.network.failed.push({
+            url: requestInfo.url,
+            type: requestInfo.type,
+            method: requestInfo.method,
+            errorText: String(message.params.errorText || 'network request failed').slice(0, 300),
+            canceled: Boolean(message.params.canceled),
+          });
+        }
+      }
+      inFlight.delete(message.params.requestId);
+    } else if (message.method === 'Network.loadingFinished') {
       inFlight.delete(message.params.requestId);
     } else if (message.method === 'Runtime.exceptionThrown') {
       const detail = message.params?.exceptionDetails;
@@ -751,13 +803,39 @@ async function connectCdp(cdpBase) {
     return false;
   }
 
+  async function waitForExpression(expression, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    let lastError = null;
+    while (Date.now() < deadline) {
+      const remaining = Math.max(1, deadline - Date.now());
+      try {
+        const ready = await Promise.race([
+          evaluate(expression),
+          sleep(remaining).then(() => {
+            throw new Error(`expression did not settle within ${timeoutMs}ms`);
+          }),
+        ]);
+        if (ready) return { found: true, error: null };
+        lastError = null;
+      } catch (error) {
+        lastError = error instanceof Error ? error.message : String(error);
+      }
+      await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+    }
+    return { found: false, error: lastError };
+  }
+
   async function navigate(url, options = {}) {
     const waitMs = options.waitMs ?? WAIT_MS;
     const waitFor = options.waitFor ?? null;
+    const waitExpression = options.waitExpression ?? null;
     const idleMs = options.idleMs ?? NETWORK_IDLE_MS;
     const idleTimeoutMs = options.idleTimeoutMs ?? NETWORK_IDLE_TIMEOUT_MS;
     const selectorTimeoutMs = options.selectorTimeoutMs ?? WAIT_FOR_TIMEOUT_MS;
+    const expressionTimeoutMs = options.expressionTimeoutMs ?? WAIT_EXPRESSION_TIMEOUT_MS;
     state.exceptions = [];
+    state.network = { failed: [], httpErrors: [], failedCount: 0, httpErrorCount: 0 };
+    networkRequests.clear();
     inFlight.clear();
     const load = waitForLoad(LOAD_TIMEOUT_MS);
     const result = await send('Page.navigate', { url });
@@ -776,6 +854,13 @@ async function connectCdp(cdpBase) {
         selectorError = error instanceof Error ? error.message : String(error);
       }
     }
+    let expressionFound = null;
+    let expressionError = null;
+    if (waitExpression) {
+      const result = await waitForExpression(waitExpression, expressionTimeoutMs);
+      expressionFound = result.found;
+      expressionError = result.error;
+    }
     let networkIdle = null;
     let networkIdlePending = [];
     if (idleMs > 0) {
@@ -788,6 +873,8 @@ async function connectCdp(cdpBase) {
       errorText: result.errorText || null,
       selectorFound,
       selectorError,
+      expressionFound,
+      expressionError,
       networkIdle,
       networkIdlePending,
     };
@@ -1172,6 +1259,7 @@ async function runSteps(steps) {
 async function runChecks(pageInfo, theme, size) {
   const page = pageInfo.path;
   const waitFor = pageInfo.waitFor === undefined ? WAIT_FOR : pageInfo.waitFor;
+  const waitExpression = pageInfo.waitExpression === undefined ? WAIT_EXPRESSION : pageInfo.waitExpression;
   const waitMs = pageInfo.wait ?? WAIT_MS;
   const result = {
     page,
@@ -1181,7 +1269,9 @@ async function runChecks(pageInfo, theme, size) {
     finalUrl: null,
     loadTimedOut: false,
     waitFor: null,
+    waitExpression: null,
     networkIdle: null,
+    network: null,
     steps: [],
     assertions: [],
     screenshots: [],
@@ -1206,19 +1296,25 @@ async function runChecks(pageInfo, theme, size) {
   const nav = await cdp.navigate(url, {
     waitMs,
     waitFor,
+    waitExpression,
     idleMs: NETWORK_IDLE_MS,
     idleTimeoutMs: NETWORK_IDLE_TIMEOUT_MS,
     selectorTimeoutMs: WAIT_FOR_TIMEOUT_MS,
+    expressionTimeoutMs: WAIT_EXPRESSION_TIMEOUT_MS,
   });
   result.loadTimedOut = !nav.loaded;
   if (!nav.loaded) result.notes.push('Page load event timed out; results may be incomplete.');
   result.waitFor = waitFor ? { selector: waitFor, found: nav.selectorFound, error: nav.selectorError } : null;
+  result.waitExpression = waitExpression
+    ? { expression: waitExpression, found: nav.expressionFound, error: nav.expressionError }
+    : null;
   result.networkIdle = NETWORK_IDLE_MS > 0 ? {
     quietMs: NETWORK_IDLE_MS,
     reached: nav.networkIdle,
     ...(nav.networkIdle ? {} : { pending: nav.networkIdlePending }),
   } : null;
   if (nav.selectorFound === false) result.notes.push(`Selector wait failed: ${waitFor}`);
+  if (nav.expressionFound === false) result.notes.push(`Expression wait failed: ${waitExpression}`);
   if (nav.networkIdle === false) result.notes.push(`Network idle wait timed out after ${NETWORK_IDLE_TIMEOUT_MS}ms.`);
 
   const clsRaw = await cdp.evaluate("JSON.stringify({ value: +(window.__cls || 0).toFixed(5), entries: (window.__clsEntries || []).slice(-10) })");
@@ -1318,6 +1414,12 @@ async function runChecks(pageInfo, theme, size) {
     }
   }
 
+  result.network = {
+    failedCount: cdp.state.network.failedCount,
+    httpErrorCount: cdp.state.network.httpErrorCount,
+    failed: cdp.state.network.failed.slice(0, 20),
+    httpErrors: cdp.state.network.httpErrors.slice(0, 20),
+  };
   result.exceptions = [...cdp.state.exceptions];
   const flags = {};
   if (result.overflow.overflowing) flags.overflow = `${result.overflow.docScrollWidth}px > ${result.overflow.clientWidth}px`;
@@ -1342,6 +1444,11 @@ async function runChecks(pageInfo, theme, size) {
     flags.waitFor = `${result.waitFor.selector}: ${result.waitFor.error}`.slice(0, 180);
   } else if (result.waitFor && result.waitFor.found === false) {
     flags.waitFor = `${result.waitFor.selector} not visible within ${WAIT_FOR_TIMEOUT_MS}ms`;
+  }
+  if (result.waitExpression?.error) {
+    flags.waitExpression = `${result.waitExpression.expression}: ${result.waitExpression.error}`.slice(0, 180);
+  } else if (result.waitExpression && result.waitExpression.found === false) {
+    flags.waitExpression = `${result.waitExpression.expression} was not truthy within ${WAIT_EXPRESSION_TIMEOUT_MS}ms`;
   }
   const failedStep = result.steps.find((step) => step.status === 'error');
   if (failedStep) {
@@ -1467,6 +1574,7 @@ async function main() {
       pages: PAGES.map((page) => ({
         path: page.path,
         waitFor: page.waitFor === undefined ? WAIT_FOR : page.waitFor,
+        waitExpression: page.waitExpression === undefined ? WAIT_EXPRESSION : page.waitExpression,
         wait: page.wait ?? WAIT_MS,
         steps: page.steps,
         assertions: page.assertions,
@@ -1476,6 +1584,8 @@ async function main() {
       waitMs: WAIT_MS,
       waitFor: WAIT_FOR,
       waitForTimeoutMs: WAIT_FOR_TIMEOUT_MS,
+      waitExpression: WAIT_EXPRESSION,
+      waitExpressionTimeoutMs: WAIT_EXPRESSION_TIMEOUT_MS,
       networkIdleMs: NETWORK_IDLE_MS,
       networkIdleTimeoutMs: NETWORK_IDLE_TIMEOUT_MS,
       screenshots: SCREENSHOT_DIR ? { dir: SCREENSHOT_DIR, fullPage: SCREENSHOT_FULL } : null,

@@ -26,3 +26,6 @@ jobs:
 
       - name: Smoke test
         run: node tests/smoke.mjs
+
+      - name: Reliability regressions
+        run: node tests/reliability.mjs

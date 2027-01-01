@@ -4,7 +4,7 @@ description: "Run repeatable browser QA on a built web UI: responsive overflow a
 compatibility: "Requires Node.js 22+ and a local Chromium browser (Microsoft Edge or Google Chrome). The helper launches the browser headlessly."
 license: MIT
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
   source: "https://github.com/hhjjdsj/ui-regression-qa"
 ---
 
@@ -59,7 +59,7 @@ This skill supplies runtime checks and evidence. Pair it with a design-review wo
    ```
 
 - Use `--base https://example.com` to test an existing server or production; no local server starts.
-- `--wait` is the extra delay after the load and wait conditions. Use `--network-idle <ms>` for late Fetch/XHR data and `--wait-for <selector>` for visible DOM that arrives asynchronously. Use `--config qa-pages.json` for per-page `waitFor` / `wait` / `steps` / `assertions`; see the README for the small JSON shape.
+- `--wait` is the extra delay after the load and wait conditions. Use `--network-idle <ms>` for late Fetch/XHR data, `--wait-for <selector>` for visible DOM, or `--wait-expression <js>` for an application readiness flag (for example `window.__APP_READY__ === true`) when worker-driven data has no reliable selector yet. Use `--config qa-pages.json` for per-page `waitFor` / `waitExpression` / `wait` / `steps` / `assertions`; see the README for the small JSON shape.
 - `--screenshots <dir>` saves viewport PNGs; add `--screenshot-full` for full-page captures (capped at 16000 px). Captures happen before row-click scrolling.
 - `--axe-mode full` runs all axe rules; the default `contrast` runs only `color-contrast`.
 - `--themes none` appends no theme query parameter.
@@ -111,11 +111,13 @@ The loading-to-loaded jump is a design state problem, not just a metric:
 
 ## Steps, assertions, and auth
 
+- Page-level waits support a visible selector and a JS readiness expression, then network idle, then `--wait`. A readiness expression is trusted page-context code from local config; use it when the site has an explicit app-ready signal and a selector is insufficient.
 - Page config `steps` support `click`, `waitFor`, `wait`, `fill`, and `press`; final overflow, DOM, row-click, dialog, axe, and screenshot evidence is collected after the steps, so it describes the state you revealed.
 - `click` uses a real mouse event at the target center; `fill` supports input/textarea/select and dispatches `input`/`change`. If a step fails (missing, hidden, covered, disabled, or wait timeout), the step log records it and later steps stop.
 - Page config `assertions` run after steps and before the final checks. Supported conditions: element counts, normalized text, attribute/value, document URL, and title. A failed assertion is a hard `assertions` flag; other assertions and checks still run. These are rendered-state checks, not API/data/persistence correctness.
 - Step navigation is not awaited automatically. Test page-to-page transitions as separate page entries rather than clicks.
 - The helper does not authenticate. For signed-in state, attach to an already-authenticated browser via `--cdp` (with `--base`) or prepare the session outside the helper. Never commit credentials in config.
+- Network diagnostics (`result.network`) list HTTP 4xx/5xx responses and failed requests for all resource types. They are diagnostics, not hard flags by default; inspect them for missing resources/API failures, or assert the business behavior in site-owned tests.
 
 ## When an issue is found
 

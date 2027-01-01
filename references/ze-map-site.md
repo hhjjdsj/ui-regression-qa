@@ -138,8 +138,9 @@ These assertions only prove the final rendered fact they name (for example, that
 ## Known local caveats
 
 - The local static server has no worker API. `/account/` can keep showing a guest/error-ish state or differ from production signed-in behavior. Test the real backend when it matters.
+- Local `/api/me?lite=1` requests return 404 from the static server and show up in `result.network.httpErrors`. That is a diagnostic, not a hard flag; do not gate on network diagnostics without ignoring expected local endpoints.
 - `/edit/ze_dreamin/` had 15 local image 404s because the simple static server does not serve `/terr`; production image paths returned 200. Do not classify those as product defects without checking production.
-- Search uses Pagefind; results arrive asynchronously from a worker. `--network-idle` alone does not see worker Fetch requests, so use a page-specific `waitFor: ".pf-result"` or give it at least 3–4 seconds.
+- Search uses Pagefind; results arrive asynchronously from a worker. `--network-idle` alone does not see worker Fetch requests, so use a page-specific `waitFor: ".pf-result"` or give it at least 3–4 seconds. If the site later exposes a readiness flag, `waitExpression` is the most direct option.
 - Detail pages with videos may fill captions/titles from a later API call. Use a `waitFor` selector for the late block, increase `--wait`, or verify the state on production.
 - Use the helper's `--themes` rather than manually appending theme parameters.
 

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ui-regression-qa network fixture</title>
+  <style>
+    body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    h1 { margin: 0 0 12px; font-size: 28px; }
+    img { display: block; width: 40px; height: 40px; background: #eee; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Network fixture</h1>
+    <p>This page deliberately requests missing resources; the report should include HTTP errors.</p>
+    <img src="./missing-image.png" alt="A deliberately missing fixture image">
+  </main>
+  <script>
+    fetch('./missing-api.json').catch(() => {});
+  </script>
+</body>
+</html>
