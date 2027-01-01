@@ -121,6 +121,18 @@ fs.writeFileSync(
     pages: [
       { path: '/needs-wait.html', waitFor: '.late-target', wait: 100 },
       { path: '/good.html' },
+      {
+        path: '/interactive.html',
+        steps: [
+          { type: 'click', selector: '#open-panel' },
+          { type: 'waitFor', selector: '#panel' },
+          { type: 'fill', selector: '#query', value: 'ze' },
+          { type: 'press', key: 'Enter' },
+          { type: 'waitFor', selector: '#applied' },
+          { type: 'wait', ms: 100 },
+        ],
+      },
+      { path: '/broken.html', steps: [{ type: 'click', selector: '.missing-step-target' }] },
     ],
   })}`,
   'utf8',
@@ -145,6 +157,26 @@ pass('BOM-prefixed --config with per-page selector wait');
 const noSelector = resultFor(configReport, '/good.html');
 assert.equal(noSelector.waitFor, null);
 pass('pages without a waitFor stay unguarded');
+
+const interactive = resultFor(configReport, '/interactive.html');
+assert.deepEqual(
+  interactive.steps.map((step) => step.type),
+  ['click', 'waitFor', 'fill', 'press', 'waitFor', 'wait'],
+);
+assert.ok(interactive.steps.every((step) => step.status === 'ok'), `all interaction steps should succeed: ${JSON.stringify(interactive.steps)}`);
+assert.equal(interactive.steps.find((step) => step.type === 'fill').valueLength, 2);
+assert.equal(interactive.dialogs.active, 1);
+assert.ok(Object.prototype.hasOwnProperty.call(interactive.flags, 'unlabeledFields'));
+assert.ok(Object.prototype.hasOwnProperty.call(interactive.flags, 'axe'));
+assert.ok(interactive.finalUrl && interactive.finalUrl.endsWith('/interactive.html'));
+pass('click, waitFor, fill, press, and wait steps reach the final dialog state');
+
+const failedStep = resultFor(configReport, '/broken.html');
+assert.equal(failedStep.steps.length, 1);
+assert.equal(failedStep.steps[0].status, 'error');
+assert.match(failedStep.steps[0].error, /no element matches selector/);
+assert.ok(Object.prototype.hasOwnProperty.call(failedStep.flags, 'steps'));
+pass('a failing interaction step is reported as a hard flag');
 
 fs.rmSync(tempDir, { recursive: true, force: true });
 console.log('All ui-regression-qa smoke checks passed.');

@@ -39,6 +39,20 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Fetch/XHR are the requests that produce late page data; images, fonts,
 // media, and worker-script loads would keep a headless audit waiting forever.
 const NETWORK_IDLE_TYPES = new Set(['Fetch', 'XHR']);
+const STEP_KEYS = new Map([
+  ['enter', { key: 'Enter', code: 'Enter', virtualKeyCode: 13, text: '\r' }],
+  ['escape', { key: 'Escape', code: 'Escape', virtualKeyCode: 27 }],
+  ['tab', { key: 'Tab', code: 'Tab', virtualKeyCode: 9 }],
+  ['backspace', { key: 'Backspace', code: 'Backspace', virtualKeyCode: 8 }],
+  ['delete', { key: 'Delete', code: 'Delete', virtualKeyCode: 46 }],
+  ['space', { key: ' ', code: 'Space', virtualKeyCode: 32, text: ' ' }],
+  ['arrowup', { key: 'ArrowUp', code: 'ArrowUp', virtualKeyCode: 38 }],
+  ['arrowdown', { key: 'ArrowDown', code: 'ArrowDown', virtualKeyCode: 40 }],
+  ['arrowleft', { key: 'ArrowLeft', code: 'ArrowLeft', virtualKeyCode: 37 }],
+  ['arrowright', { key: 'ArrowRight', code: 'ArrowRight', virtualKeyCode: 39 }],
+  ['home', { key: 'Home', code: 'Home', virtualKeyCode: 36 }],
+  ['end', { key: 'End', code: 'End', virtualKeyCode: 35 }],
+]);
 
 function usage() {
   console.log(`ui-regression-qa browser-qa.mjs
@@ -63,8 +77,11 @@ Late content and per-page waits:
   --wait-for <selector>    Wait until the selector is visible on every page. Default: none.
   --wait-for-timeout <ms>  Maximum selector wait. Default: 15000.
   --config <file>          JSON page list for per-page waits. Accepts a page array or
-                           {"pages": [...]}; each entry may have path, waitFor, and wait.
-                           Example: [{"path":"/search/","waitFor":".results","wait":1000}]
+                           {"pages": [...]}; each entry may have path, waitFor, wait, and steps.
+                           Example: [{"path":"/","waitFor":".ready","steps":[
+                             {"type":"click","selector":".menu-button"}]}]
+                           Steps: click (selector[, index]), waitFor (selector[, timeoutMs]),
+                           wait (ms), fill (selector, value[, index]), press (key).
 
 Browser:
   --browser <path|name>    Edge/Chrome executable. Auto-detected when omitted.
@@ -110,10 +127,65 @@ function numberArg(name, fallback, min = 0) {
   return value;
 }
 
+function normalizeStep(input, label) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) fatal(`${label} must be an object.`);
+  const type = typeof input.type === 'string' ? input.type.trim() : '';
+  const hasOwn = (key) => Object.prototype.hasOwnProperty.call(input, key);
+  const readSelector = () => {
+    if (typeof input.selector !== 'string' || !input.selector.trim()) {
+      fatal(`${label}.selector must be a non-empty string.`);
+    }
+    return input.selector.trim();
+  };
+  if (!type) fatal(`${label}.type must be one of click, waitFor, wait, fill, press.`);
+  if (type === 'click' || type === 'fill') {
+    const step = { type, selector: readSelector() };
+    if (hasOwn('index')) {
+      if (!Number.isInteger(input.index) || input.index < 0) {
+        fatal(`${label}.index must be a non-negative integer.`);
+      }
+      step.index = input.index;
+    }
+    if (type === 'fill') {
+      if (typeof input.value !== 'string') fatal(`${label}.value must be a string.`);
+      step.value = input.value;
+    }
+    return step;
+  }
+  if (type === 'waitFor') {
+    const step = { type, selector: readSelector() };
+    if (hasOwn('timeoutMs')) {
+      const timeoutMs = Number(input.timeoutMs);
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+        fatal(`${label}.timeoutMs must be a non-negative number of milliseconds.`);
+      }
+      step.timeoutMs = timeoutMs;
+    }
+    return step;
+  }
+  if (type === 'wait') {
+    if (!hasOwn('ms')) fatal(`${label}.ms is required.`);
+    const ms = Number(input.ms);
+    if (!Number.isFinite(ms) || ms < 0) {
+      fatal(`${label}.ms must be a non-negative number of milliseconds.`);
+    }
+    return { type, ms };
+  }
+  if (type === 'press') {
+    if (typeof input.key !== 'string' || !input.key.trim()) fatal(`${label}.key is required.`);
+    const key = input.key.trim();
+    if (!STEP_KEYS.has(key.toLowerCase())) {
+      fatal(`${label}.key must be one of ${[...STEP_KEYS.keys()].join(', ')}.`);
+    }
+    return { type, key };
+  }
+  fatal(`${label}.type must be one of click, waitFor, wait, fill, press.`);
+}
+
 function normalizePage(input, label) {
   if (typeof input === 'string') {
     if (!input.trim()) fatal(`${label} must be a non-empty path.`);
-    return { path: input, waitFor: undefined, wait: undefined };
+    return { path: input, waitFor: undefined, wait: undefined, steps: [] };
   }
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     fatal(`${label} must be a path string or an object with a path.`);
@@ -134,7 +206,12 @@ function normalizePage(input, label) {
       fatal(`${label}.wait must be a non-negative number of milliseconds.`);
     }
   }
-  return { path: input.path, waitFor, wait };
+  let steps = [];
+  if (Object.prototype.hasOwnProperty.call(input, 'steps')) {
+    if (!Array.isArray(input.steps)) fatal(`${label}.steps must be an array.`);
+    steps = input.steps.map((step, index) => normalizeStep(step, `${label}.steps[${index}]`));
+  }
+  return { path: input.path, waitFor, wait, steps };
 }
 
 function loadConfigPages(file) {
@@ -664,7 +741,7 @@ async function connectCdp(cdpBase) {
     return { truncated };
   }
 
-  return { ws, send, evaluate, navigate, state, closeBrowser, captureScreenshot };
+  return { ws, send, evaluate, navigate, waitForSelector, state, closeBrowser, captureScreenshot };
 }
 
 const CLS_OBSERVER = `(() => {
@@ -761,6 +838,168 @@ const ROW_HELPER = `(selectors) => {
   return out;
 }`;
 
+const STEP_TARGET_HELPER = String.raw`async (selector, index) => {
+  const label = (el) => {
+    if (!el) return 'unknown';
+    const tag = el.tagName ? el.tagName.toLowerCase() : 'node';
+    const id = el.id ? '#' + el.id : '';
+    const cls = typeof el.className === 'string' && el.className.trim()
+      ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.')
+      : '';
+    return tag + id + cls;
+  };
+  let matches;
+  try {
+    matches = document.querySelectorAll(selector);
+  } catch (error) {
+    return { ok: false, error: 'invalid selector: ' + error.message };
+  }
+  const el = matches[index];
+  if (!el) {
+    return {
+      ok: false,
+      error: matches.length
+        ? 'index ' + index + ' is out of range (' + matches.length + ' matches)'
+        : 'no element matches selector',
+    };
+  }
+  if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') {
+    return { ok: false, error: 'target is disabled' };
+  }
+  const cs = getComputedStyle(el);
+  const initial = el.getBoundingClientRect();
+  if (cs.display === 'none' || cs.visibility === 'hidden' || initial.width <= 0 || initial.height <= 0) {
+    return { ok: false, error: 'target is not visible' };
+  }
+  try {
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+  } catch {
+    el.scrollIntoView({ block: 'center', inline: 'center' });
+  }
+  await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (!el.isConnected) return { ok: false, error: 'target is no longer connected' };
+  const r = el.getBoundingClientRect();
+  const x = Math.min(innerWidth - 1, Math.max(1, r.left + r.width / 2));
+  const y = Math.min(innerHeight - 1, Math.max(1, r.top + r.height / 2));
+  const hit = document.elementFromPoint(x, y);
+  if (!hit) return { ok: false, error: 'no element at the target point' };
+  if (hit !== el && !el.contains(hit) && !hit.contains(el)) {
+    return { ok: false, error: 'target point is covered by ' + label(hit) };
+  }
+  return { ok: true, x: Math.round(x), y: Math.round(y), target: label(el) };
+}`;
+
+const STEP_FILL_HELPER = String.raw`(selector, index, value) => {
+  let matches;
+  try {
+    matches = document.querySelectorAll(selector);
+  } catch (error) {
+    return { ok: false, error: 'invalid selector: ' + error.message };
+  }
+  const el = matches[index];
+  if (!el) return { ok: false, error: 'no element matches selector' };
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) {
+    return { ok: false, error: 'fill supports only input, textarea, and select elements' };
+  }
+  if (el instanceof HTMLInputElement && ['checkbox', 'radio', 'file', 'button', 'submit', 'reset', 'image', 'hidden'].includes(el.type)) {
+    return { ok: false, error: 'fill does not support input[type=' + el.type + ']' };
+  }
+  const proto = el instanceof HTMLInputElement
+    ? HTMLInputElement.prototype
+    : el instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : HTMLSelectElement.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+  if (!descriptor || typeof descriptor.set !== 'function') {
+    return { ok: false, error: 'value property is not settable' };
+  }
+  el.focus();
+  descriptor.set.call(el, value);
+  if (el instanceof HTMLSelectElement && el.value !== value) {
+    return { ok: false, error: 'value is not an option' };
+  }
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  return { ok: true, valueLength: String(el.value).length };
+}`;
+
+async function runSteps(steps) {
+  const outcomes = [];
+  for (const step of steps) {
+    const started = Date.now();
+    const outcome = { type: step.type };
+    if (step.selector !== undefined) outcome.selector = step.selector;
+    if (step.index !== undefined) outcome.index = step.index;
+    if (step.key !== undefined) outcome.key = step.key;
+    if (step.ms !== undefined) outcome.ms = step.ms;
+    try {
+      if (step.type === 'click') {
+        const target = await cdp.evaluate(`(${STEP_TARGET_HELPER})(${JSON.stringify(step.selector)}, ${step.index ?? 0})`);
+        if (!target?.ok) throw new Error(target?.error || 'could not resolve click target');
+        outcome.target = target.target;
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: target.x, y: target.y, button: 'none' });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x, y: target.y, button: 'left', buttons: 1, clickCount: 1 });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x, y: target.y, button: 'left', buttons: 0, clickCount: 1 });
+        await sleep(80);
+      } else if (step.type === 'wait') {
+        await sleep(step.ms);
+      } else if (step.type === 'waitFor') {
+        const timeoutMs = step.timeoutMs ?? WAIT_FOR_TIMEOUT_MS;
+        outcome.timeoutMs = timeoutMs;
+        const found = await cdp.waitForSelector(step.selector, timeoutMs);
+        if (!found) throw new Error(`selector not visible within ${timeoutMs}ms`);
+      } else if (step.type === 'fill') {
+        const target = await cdp.evaluate(`(${STEP_TARGET_HELPER})(${JSON.stringify(step.selector)}, ${step.index ?? 0})`);
+        if (!target?.ok) throw new Error(target?.error || 'could not resolve fill target');
+        outcome.target = target.target;
+        const filled = await cdp.evaluate(`(${STEP_FILL_HELPER})(${JSON.stringify(step.selector)}, ${step.index ?? 0}, ${JSON.stringify(step.value)})`);
+        if (!filled?.ok) throw new Error(filled?.error || 'fill failed');
+        outcome.valueLength = filled.valueLength;
+        await sleep(40);
+      } else if (step.type === 'press') {
+        const keyInfo = STEP_KEYS.get(step.key.toLowerCase());
+        if (!keyInfo) throw new Error(`unsupported key: ${step.key}`);
+        await cdp.send('Input.dispatchKeyEvent', {
+          type: 'rawKeyDown',
+          key: keyInfo.key,
+          code: keyInfo.code,
+          windowsVirtualKeyCode: keyInfo.virtualKeyCode,
+          nativeVirtualKeyCode: keyInfo.virtualKeyCode,
+        });
+        if (keyInfo.text) {
+          await cdp.send('Input.dispatchKeyEvent', {
+            type: 'char',
+            text: keyInfo.text,
+            unmodifiedText: keyInfo.text,
+            key: keyInfo.key,
+            code: keyInfo.code,
+            windowsVirtualKeyCode: keyInfo.virtualKeyCode,
+            nativeVirtualKeyCode: keyInfo.virtualKeyCode,
+          });
+        }
+        await cdp.send('Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          key: keyInfo.key,
+          code: keyInfo.code,
+          windowsVirtualKeyCode: keyInfo.virtualKeyCode,
+          nativeVirtualKeyCode: keyInfo.virtualKeyCode,
+        });
+        await sleep(60);
+      } else {
+        throw new Error(`unsupported step type: ${step.type}`);
+      }
+      outcome.status = 'ok';
+    } catch (error) {
+      outcome.status = 'error';
+      outcome.error = error instanceof Error ? error.message : String(error);
+    }
+    outcome.durationMs = Date.now() - started;
+    outcomes.push(outcome);
+    if (outcome.status === 'error') break;
+  }
+  return outcomes;
+}
+
 async function runChecks(pageInfo, theme, size) {
   const page = pageInfo.path;
   const waitFor = pageInfo.waitFor === undefined ? WAIT_FOR : pageInfo.waitFor;
@@ -770,9 +1009,11 @@ async function runChecks(pageInfo, theme, size) {
     theme,
     size: size.label,
     url: null,
+    finalUrl: null,
     loadTimedOut: false,
     waitFor: null,
     networkIdle: null,
+    steps: [],
     screenshots: [],
     cls: null,
     overflow: null,
@@ -812,6 +1053,19 @@ async function runChecks(pageInfo, theme, size) {
 
   const clsRaw = await cdp.evaluate("JSON.stringify({ value: +(window.__cls || 0).toFixed(5), entries: (window.__clsEntries || []).slice(-10) })");
   result.cls = JSON.parse(clsRaw);
+  if (pageInfo.steps.length) {
+    result.steps = await runSteps(pageInfo.steps);
+    try {
+      result.finalUrl = await cdp.evaluate('location.href');
+    } catch {
+      result.finalUrl = null;
+    }
+    if (result.steps.some((step) => step.status === 'error')) {
+      result.notes.push('Interaction steps failed; later checks ran in the resulting state.');
+    }
+  } else {
+    result.finalUrl = url;
+  }
   const overflow = await cdp.evaluate("({ docScrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth, bodyScrollWidth: document.body.scrollWidth })");
   result.overflow = {
     ...overflow,
@@ -905,6 +1159,10 @@ async function runChecks(pageInfo, theme, size) {
     flags.waitFor = `${result.waitFor.selector}: ${result.waitFor.error}`.slice(0, 180);
   } else if (result.waitFor && result.waitFor.found === false) {
     flags.waitFor = `${result.waitFor.selector} not visible within ${WAIT_FOR_TIMEOUT_MS}ms`;
+  }
+  const failedStep = result.steps.find((step) => step.status === 'error');
+  if (failedStep) {
+    flags.steps = `${failedStep.type}${failedStep.selector ? `(${failedStep.selector})` : ''}: ${failedStep.error}`.slice(0, 180);
   }
   if (result.exceptions.length) flags.exceptions = result.exceptions.slice(0, 3);
   result.flags = flags;
@@ -1020,6 +1278,7 @@ async function main() {
         path: page.path,
         waitFor: page.waitFor === undefined ? WAIT_FOR : page.waitFor,
         wait: page.wait ?? WAIT_MS,
+        steps: page.steps,
       })),
       sizes: SIZES,
       themes: THEME_LIST,

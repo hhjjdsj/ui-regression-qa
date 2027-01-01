@@ -14,6 +14,7 @@ It packages checks that are easy to skip in manual review:
 - keyboard focus samples
 - active dialogs and uncaught JS exceptions
 - optional Fetch/XHR network-idle and visible-selector waits for async content
+- optional per-page interaction steps (click, fill, press, waitFor, wait)
 - optional viewport and full-page screenshots per size and theme
 
 The repository root **is** the skill bundle (`ui-regression-qa/`). `SKILL.md` is the agent-facing skill definition; `assets/browser-qa.mjs` is the standalone runner. The frontmatter follows the [Agent Skills specification](https://agentskills.io/specification). Keep the directory name `ui-regression-qa` so it matches the skill name.
@@ -124,9 +125,46 @@ node "<path-to-ui-regression-qa>/assets/browser-qa.mjs" `
   --out qa-report.json
 ```
 
-`--config` accepts either the page array or an object with a `pages` array. Each entry requires `path` and may set `waitFor` and `wait` (milliseconds). Entry-level values override the global `--wait-for` and `--wait`; `"waitFor": null` disables a global selector for that page. Entries from `--page` and `--config` are combined.
+`--config` accepts either the page array or an object with a `pages` array. Each entry requires `path` and may set `waitFor`, `wait` (milliseconds), and `steps`. Entry-level values override the global `--wait-for` and `--wait`; `"waitFor": null` disables a global selector for that page. Entries from `--page` and `--config` are combined.
 
 `--focus-page` samples use the first size and theme, plus the global `--wait` and network-idle settings; they do not consume per-page selector waits.
+
+### Interaction steps
+
+Page entries can include a `steps` array. Steps run in order after the page navigation waits and load-time CLS sample, and before the final overflow, DOM, row-click, dialog, axe checks and screenshots. Final checks therefore audit the state created by the steps (for example an opened menu, dialog, or filtered list).
+
+```json
+{
+  "pages": [
+    {
+      "path": "/",
+      "waitFor": ".menu-button",
+      "steps": [
+        { "type": "click", "selector": ".menu-button" },
+        { "type": "waitFor", "selector": ".menu-panel" },
+        { "type": "fill", "selector": "#filter", "value": "dreamin" },
+        { "type": "press", "key": "Enter" },
+        { "type": "wait", "ms": 200 }
+      ]
+    }
+  ]
+}
+```
+
+Step types:
+
+- `click` — real mouse press/release at the target center. It scrolls the target into view and fails if the target is hidden, disabled, or covered. Optional `index` (zero-based) selects among multiple matches.
+- `waitFor` — waits until the selector is visible. Optional `timeoutMs`; defaults to `--wait-for-timeout`.
+- `wait` — pauses for `ms`.
+- `fill` — sets an `input`, `textarea`, or `select` through its native value setter and dispatches `input` and `change`. It rejects checkboxes, radios, file inputs, and non-form elements; use `click` for those. Optional `index`.
+- `press` — dispatches `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, the arrow keys, `Home`, or `End`. A preceding `fill` leaves the field focused, which is usually what you want before pressing Enter or another key.
+
+Other behavior:
+
+- Steps stop at the first failure. `result.steps` records each attempted step (type, selector, status, duration, error); a failed step also becomes a hard `steps` flag. Later checks still run in the state reached so far.
+- Steps are only available through `--config`; `--page` takes paths only. `--focus-page` samples do not execute page steps.
+- Steps are aimed at in-page state changes. A step that navigates is not awaited automatically; use separate page entries for page transitions.
+- The helper does not store credentials or perform authentication. To audit a signed-in state, attach to an already-authenticated browser with `--cdp` plus `--base`, or prepare the session outside the helper. If you do drive a login form with `fill`/`click`, keep credentials out of committed config files.
 
 ### Screenshots
 
@@ -134,11 +172,11 @@ node "<path-to-ui-regression-qa>/assets/browser-qa.mjs" `
 --screenshots "$env:TEMP\qa-shots" --screenshot-full
 ```
 
-`--screenshots <dir>` saves a viewport PNG for every page/size/theme combination. `--screenshot-full` additionally saves a full-page PNG and requires `--screenshots`. Files are named `<page-slug>-<short-hash>-<size>-<theme>-viewport.png` and `-full.png`; the short hash keeps names stable while avoiding collisions between similar paths. Captures happen after the configured waits and before the row-click check scrolls the page. Full-page captures are capped at 16000 px and do not necessarily trigger lazy images below the fold.
+`--screenshots <dir>` saves a viewport PNG for every page/size/theme combination. `--screenshot-full` additionally saves a full-page PNG and requires `--screenshots`. Files are named `<page-slug>-<short-hash>-<size>-<theme>-viewport.png` and `-full.png`; the short hash keeps names stable while avoiding collisions between similar paths. Captures happen after the configured waits and interaction steps, and before the row-click check scrolls the page. Full-page captures are capped at 16000 px and do not necessarily trigger lazy images below the fold.
 
 ## Example report fields
 
-Each combination records the page, size, theme, selector and network-idle wait results, screenshot paths, CLS and its source entries, overflow metrics, DOM baseline summary, row-click point coverage, active dialog count, axe violations, and uncaught exceptions. `summary.flaggedResults` lists the combinations with hard flags.
+Each combination records the page/final URL, size, theme, selector and network-idle wait results, step outcomes, screenshot paths, CLS and its source entries, overflow metrics, DOM baseline summary, row-click point coverage, active dialog count, axe violations, and uncaught exceptions. `summary.flaggedResults` lists the combinations with hard flags.
 
 ## Tests
 
@@ -148,7 +186,7 @@ Run the smoke suite locally with Node 22+ and Edge/Chrome installed:
 node tests/smoke.mjs
 ```
 
-The fixtures are deliberately simple: a clean page, a broken page, and a page whose content arrives after `load`. The suite checks clean/broken flags, row-click coverage, screenshots, and a BOM-prefixed per-page config with a selector wait. GitHub Actions runs the same commands on Ubuntu with Node 22.
+The fixtures include a clean page, a broken page, a page whose content arrives after `load`, and an interactive page. The suite checks clean/broken flags, row-click coverage, screenshots, a BOM-prefixed per-page config with a selector wait, interaction steps that open a dialog and fill/press/click it, and the flag raised when a step cannot find its target. GitHub Actions runs the same commands on Ubuntu with Node 22.
 
 ## Files
 

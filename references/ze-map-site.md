@@ -92,6 +92,34 @@ node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
 
 For a targeted visual pass, add `--screenshots "$env:TEMP\ze-map-shots" --screenshot-full`. A full matrix of full-page PNGs is large; prefer a smaller page set when capturing.
 
+## Interaction-state example: account menu
+
+The header account trigger is `#am-btn` and its panel is `#am-panel`. Use a separate config when auditing the opened menu so the normal page audit is not changed:
+
+```json
+{
+  "pages": [
+    {
+      "path": "/",
+      "waitFor": ".change-item",
+      "steps": [
+        { "type": "click", "selector": "#am-btn" },
+        { "type": "waitFor", "selector": "#am-panel" }
+      ]
+    }
+  ]
+}
+```
+
+```powershell
+node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
+  --dist dist --config ze-map-account-menu.json `
+  --sizes 1440x1000,390x844 --themes light,dark `
+  --out "$env:TEMP\ze-map-account-menu.json"
+```
+
+The final checks then run with the account panel open (`dialogs.active` should be 1). On a local static build this panel is the guest/login form; no sign-in is performed. For a signed-in state, launch (or reuse) a browser that already has a session and attach with `--cdp <port>` plus `--base https://ze-map.cn`. The helper does not store credentials.
+
 ## Known local caveats
 
 - The local static server has no worker API. `/account/` can keep showing a guest/error-ish state or differ from production signed-in behavior. Test the real backend when it matters.

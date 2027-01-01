@@ -4,7 +4,7 @@ description: "Run repeatable browser QA on a built web UI: responsive overflow a
 compatibility: "Requires Node.js 22+ and a local Chromium browser (Microsoft Edge or Google Chrome). The helper launches the browser headlessly."
 license: MIT
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   source: "https://github.com/hhjjdsj/ui-regression-qa"
 ---
 
@@ -55,7 +55,7 @@ This skill supplies runtime checks and evidence. Pair it with a design-review wo
    ```
 
 - Use `--base https://example.com` to test an existing server or production; no local server starts.
-- `--wait` is the extra delay after the load and wait conditions. Use `--network-idle <ms>` for late Fetch/XHR data and `--wait-for <selector>` for visible DOM that arrives asynchronously. Use `--config qa-pages.json` for per-page `waitFor` / `wait`; see the README for the small JSON shape.
+- `--wait` is the extra delay after the load and wait conditions. Use `--network-idle <ms>` for late Fetch/XHR data and `--wait-for <selector>` for visible DOM that arrives asynchronously. Use `--config qa-pages.json` for per-page `waitFor` / `wait` / `steps`; see the README for the small JSON shape.
 - `--screenshots <dir>` saves viewport PNGs; add `--screenshot-full` for full-page captures (capped at 16000 px). Captures happen before row-click scrolling.
 - `--axe-mode full` runs all axe rules; the default `contrast` runs only `color-contrast`.
 - `--themes none` appends no theme query parameter.
@@ -71,7 +71,7 @@ For a normal frontend change:
 - **Themes:** light and dark whenever query-selected or system-selected themes exist.
 - **States:** default, loading, empty, error, success, long text, and partial data. The helper navigates pages; it does not open menus or mock APIs. Exercise state transitions separately when they matter.
 - **Late content:** set `--wait-for` per page (via `--config`) for selectors that appear after load, and `--network-idle` for Fetch/XHR data. Do not rely on one fixed `--wait` for every async page.
-- **Interaction:** keyboard tab order and visible focus; full-row click areas; nested panels/dialogs; skip link on long navigation.
+- **Interaction:** use config `steps` to open menus/dialogs, apply filters, or fill fields before the final checks. Then inspect keyboard tab order and visible focus, full-row click areas, nested panels/dialogs, and the skip link. Steps are in-page only; a failed step is a hard `steps` flag and stops later steps.
 
 The helper checks these automatically per page/size/theme:
 
@@ -104,6 +104,13 @@ The loading-to-loaded jump is a design state problem, not just a metric:
 - Verify that hidden interactive controls are not keyboard reachable.
 - Keep async fetches and late metadata in the test: local API stubs can make a page look cleaner than production. Test against the real backend when available, or explicitly mark that state as unverified.
 - Measure CLS in a clean browser context. Instrumentation and injected test scripts can create layout shifts that the page never had.
+
+## Interaction steps and auth
+
+- Page config `steps` support `click`, `waitFor`, `wait`, `fill`, and `press`. Final overflow, DOM, row-click, dialog, axe, and screenshot evidence is collected after the steps, so it describes the state you revealed.
+- `click` uses a real mouse event at the target center; `fill` supports input/textarea/select and dispatches `input`/`change`. If a step fails (missing, hidden, covered, disabled, or wait timeout), the step log records it and later steps stop.
+- Step navigation is not awaited automatically. Test page-to-page transitions as separate page entries rather than clicks.
+- The helper does not authenticate. For signed-in state, attach to an already-authenticated browser via `--cdp` (with `--base`) or prepare the session outside the helper. Never commit credentials in config.
 
 ## When an issue is found
 
