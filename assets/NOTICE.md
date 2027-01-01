@@ -8,3 +8,6 @@
   `anti-ai-frontend` skill (`assets/check-dom.js`). It reports overflow, missing
   alt text, unlabeled fields, unnamed interactive elements, small targets,
   tiny text, heading order, and duplicate IDs.
+
+Except for third-party components with their own licenses (notably axe-core),
+this repository is licensed under MIT; see `../LICENSE`.

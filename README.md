@@ -99,6 +99,7 @@ Each combination records the page, size, theme, CLS and its source entries, over
 
 | Path | Purpose |
 |---|---|
+| `LICENSE` | MIT project license |
 | `SKILL.md` | Agent-facing instructions, acceptance thresholds, and evidence contract |
 | `AGENTS.md` | Fallback pointer for agents that read `AGENTS.md` instead of Agent Skills |
 | `assets/browser-qa.mjs` | Headless browser QA runner |
@@ -112,4 +113,9 @@ Each combination records the page, size, theme, CLS and its source entries, over
 
 - `check-dom.js` is a copy of the script shipped with the local `anti-ai-frontend` skill; its provenance is recorded in `assets/NOTICE.md`.
 - `assets/axe.min.js` is axe-core 4.10.2 under MPL-2.0; the license text is kept next to it.
-- No project-wide license has been selected for this repository yet. Add one before redistributing if you want to grant reuse rights.
+
+## License
+
+This repository is licensed under the MIT License. See [LICENSE](LICENSE).
+
+Bundled third-party components retain their own licenses: axe-core 4.10.2 is MPL-2.0 (see `assets/LICENSE-axe-core.txt`).

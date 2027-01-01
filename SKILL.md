@@ -2,6 +2,7 @@
 name: ui-regression-qa
 description: "Run repeatable browser QA on a built web UI: responsive overflow at 320/390/768/1440, color contrast, CLS, keyboard focus, full-row click coverage, baseline DOM accessibility, and async state checks. Use after layout, theme, interaction, or loading-state changes; when asked to QA, test, or regression-check a page; or before deploying a UI fix."
 compatibility: "Requires Node.js 22+ and a local Chromium browser (Microsoft Edge or Google Chrome). The helper launches the browser headlessly."
+license: MIT
 metadata:
   version: "1.0.0"
   source: "https://github.com/hhjjdsj/ui-regression-qa"
