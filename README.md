@@ -40,7 +40,7 @@ If the skill directory already exists, pull instead of cloning into it. New sess
 Build the site with its real build command, then run from the project root:
 
 ```powershell
-node "C:\Users\LENOVO\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
+node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
   --dist dist `
   --page "/" --page "/maps/" --page "/account/" `
   --sizes 1440x1000,768x900,390x844,320x700 `

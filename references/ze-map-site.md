@@ -42,7 +42,7 @@ The helper auto-detects Edge/Chrome; use `--browser` if that changes. Start with
 ## Standard run
 
 ```powershell
-node "C:\Users\LENOVO\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
+node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
   --dist dist `
   --page "/" `
   --page "/maps/" `
@@ -97,7 +97,7 @@ These were measured before the latest content sync; use them as a regression ref
 Before verifying production, confirm the GitHub Actions deploy run for the commit succeeded. After deploy, rerun a reduced production check:
 
 ```powershell
-node "C:\Users\LENOVO\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
+node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
   --base https://ze-map.cn `
   --page "/account/" --page "/maps/ze_dreamin/" --page "/search/?q=%E6%A2%A6" `
   --sizes 1440x1000,390x844 --themes light --wait 4000 `
