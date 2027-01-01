@@ -1,0 +1,107 @@
+---
+title: ZE map site QA recipe
+---
+
+# ZE map site — QA recipe
+
+This is the concrete recipe for `E:\Astro-code\ze-map-site` as of 2026-12-31. Verify paths and tools if the project moves.
+
+## Build and serve
+
+- Build (PowerShell execution policy may block `npm`; use cmd):
+
+  ```powershell
+  cmd /c "npm run build > _build.log 2>&1"
+  ```
+
+- The helper can serve `dist` itself, so a manual server is optional. For a manual loopback preview:
+
+  ```powershell
+  python -m http.server 8794 --bind 127.0.0.1 --directory dist
+  ```
+
+- The build regenerates tracked files. Before committing source changes, restore generated content:
+
+  ```powershell
+  git checkout -- src/content/maps data/contributors.json
+  git clean -fdq src/content/maps
+  ```
+
+- Production: `https://ze-map.cn`. The site supports `?theme=light` and `?theme=dark`.
+
+## Browser
+
+On this machine Edge is at:
+
+```text
+C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+```
+
+The helper auto-detects Edge/Chrome; use `--browser` if that changes. Start with a fresh headless browser; the helper does this and uses a temporary profile.
+
+## Standard run
+
+```powershell
+node "C:\Users\LENOVO\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
+  --dist dist `
+  --page "/" `
+  --page "/maps/" `
+  --page "/maps/ze_dreamin/" `
+  --page "/search/?q=%E6%A2%A6%E4%B9%8B%E9%9F%B5" `
+  --page "/account/" `
+  --page "/changelogs/" `
+  --page "/updates/" `
+  --page "/edit/ze_dreamin/" `
+  --sizes 1440x1000,768x900,390x844,320x700 `
+  --themes light,dark `
+  --wait 3500 `
+  --row-selectors ".change-item,.insight-item,.upd-item,.uf-item,.pf-result" `
+  --focus-page "/" --focus-page "/account/" --focus-page "/edit/ze_dreamin/" `
+  --out "$env:TEMP\ze-map-qa.json"
+```
+
+For a quick smoke run while iterating, use fewer pages and only 1440/390 light.
+
+## Known local caveats
+
+- The local static server has no worker API. `/account/` can keep showing a guest/error-ish state or differ from production signed-in behavior. Test the real backend when it matters.
+- `/edit/ze_dreamin/` had 15 local image 404s because the simple static server does not serve `/terr`; production image paths returned 200. Do not classify those as product defects without checking production.
+- Search uses Pagefind; results arrive asynchronously. Give it at least 3–4 seconds (the helper defaults to 2.5 seconds, so pass `--wait 3500` or more).
+- Detail pages with videos may fill captions/titles from a later API call. Check the rendered page after a longer wait or production.
+- Use the helper's `--themes` rather than manually appending theme parameters.
+
+## Current selectors worth checking
+
+| Area | Selector / note |
+|---|---|
+| Home author changes | `.change-item`; the title link is `.change-map` and stretches across the row. |
+| Home recent/new lists | `.insight-item`; title links live in `.insight-main a`. |
+| Changelogs | `.upd-item`; title link is `.upd-map`. |
+| Updates feed | `.uf-item`; title link is `a.uf-map`; `.uf-extra` sits above the row link. |
+| Search results | `.pf-result`; the JS creates the rows after Pagefind responds. |
+| Account states | loading `#acc-loading`, guest `#acc-guest`, user `#acc-user`; expected selected state gets `is-shown`, hidden states are inert. |
+| Detail stats | `.detail-stats` uses two columns at ≤380px. |
+
+## Verified baseline after the December 2026 fixes
+
+These were measured before the latest content sync; use them as a regression reference, not as an assumption:
+
+- 21 common pages × 390/1440 × light/dark: axe `color-contrast` = 0.
+- Map detail at 320px: `documentElement.scrollWidth = 320`, `clientWidth = 320`.
+- Account page: clean local CLS 0; production CLS about 0.002 (1440) and 0.009 (390); signed-in state was not available locally.
+- Whole-row hit tests: home change/insight rows, changelogs, updates feed, and search results all resolved to their primary link at 1440 and 390; actual clicks navigated.
+- Local `/edit/ze_dreamin/` still has the known `/terr` image caveat above.
+
+## Deployment check
+
+Before verifying production, confirm the GitHub Actions deploy run for the commit succeeded. After deploy, rerun a reduced production check:
+
+```powershell
+node "C:\Users\LENOVO\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
+  --base https://ze-map.cn `
+  --page "/account/" --page "/maps/ze_dreamin/" --page "/search/?q=%E6%A2%A6" `
+  --sizes 1440x1000,390x844 --themes light --wait 4000 `
+  --out "$env:TEMP\ze-map-live-qa.json"
+```
+
+Do not combine production content that requires login with a guest-only check and call the signed-in state verified.
