@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ui-regression-qa broken fixture</title>
+  <style>
+    :root { color-scheme: light; }
+    body { margin: 0; padding: 16px; font-family: system-ui, sans-serif; background: #fff; color: #111; }
+    h1 { margin: 0 0 8px; font-size: 26px; }
+    h3 { font-size: 20px; }
+    .low-contrast { color: #b8b8b8; }
+    .wide { width: 600px; height: 24px; background: #ddd; }
+    .empty-control { display: inline-block; width: 24px; height: 24px; background: #111; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Broken fixture</h1>
+    <h3>Heading level skipped</h3>
+    <p class="low-contrast">Low-contrast text is deliberately used here.</p>
+    <div id="duplicate">First duplicate id.</div>
+    <div id="duplicate">Second duplicate id.</div>
+    <img width="40" height="40" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='%23333333'/%3E%3C/svg%3E">
+    <p><input type="text" name="unlabelled"></p>
+    <p><a class="empty-control" href="#nowhere" aria-label=""></a></p>
+    <div class="wide">Overflow</div>
+  </main>
+</body>
+</html>

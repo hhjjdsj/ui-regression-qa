@@ -1,5 +1,7 @@
 # ui-regression-qa
 
+[![CI](https://github.com/hhjjdsj/ui-regression-qa/actions/workflows/ci.yml/badge.svg)](https://github.com/hhjjdsj/ui-regression-qa/actions/workflows/ci.yml)
+
 A portable **Agent Skill** and standalone browser QA runner for built web UIs.
 
 It packages checks that are easy to skip in manual review:
@@ -11,6 +13,8 @@ It packages checks that are easy to skip in manual review:
 - whole-row click coverage
 - keyboard focus samples
 - active dialogs and uncaught JS exceptions
+- optional Fetch/XHR network-idle and visible-selector waits for async content
+- optional viewport and full-page screenshots per size and theme
 
 The repository root **is** the skill bundle (`ui-regression-qa/`). `SKILL.md` is the agent-facing skill definition; `assets/browser-qa.mjs` is the standalone runner. The frontmatter follows the [Agent Skills specification](https://agentskills.io/specification). Keep the directory name `ui-regression-qa` so it matches the skill name.
 
@@ -86,14 +90,65 @@ Typical additions:
 --row-selectors ".change-item,.insight-item,.upd-item,.uf-item,.pf-result"
 --focus-page "/" --focus-page "/account/"
 --axe-mode full
+--network-idle 500
+--wait-for ".results"
+--screenshots "$env:TEMP\qa-shots" --screenshot-full
 --strict
 ```
 
 `--strict` exits with code 1 when a hard flag is found. `--focus-page` uses the first size and theme from the run. The helper records measurements and flags; it does not classify every heuristic as a defect.
 
+### Waiting for late content
+
+- `--wait-for <selector>` waits until the element exists, is visible, and has a non-zero box before continuing. `--wait-for-timeout <ms>` defaults to 15000. A selector that never appears is recorded as a `waitFor` flag.
+- `--network-idle <ms>` waits until no **Fetch or XHR** request has been in flight for `<ms>`. Requests with HTTP status 400 or above are treated as finished once their headers arrive, even when the page does not consume the error body. Images, fonts, media, worker scripts, and other background requests are intentionally ignored so lazy-loading pages do not hang the audit. `--network-idle-timeout <ms>` defaults to 10000 and a timeout is a note, not a hard flag.
+- Use `--wait-for` for DOM state that arrives through a worker or another channel the Fetch/XHR tracker cannot see. A selector wait and network idle can be combined; selector wait runs first.
+
+`--wait-for` applies to every page in the main matrix unless a page config overrides it. Use a config for pages that need different waits:
+
+```json
+{
+  "pages": [
+    { "path": "/", "waitFor": ".map-card" },
+    { "path": "/search/?q=example", "waitFor": ".search-result", "wait": 800 }
+  ]
+}
+```
+
+```powershell
+node "<path-to-ui-regression-qa>/assets/browser-qa.mjs" `
+  --dist dist `
+  --config qa-pages.json `
+  --sizes 1440x1000,390x844 --themes light,dark `
+  --network-idle 500 --wait 500 `
+  --out qa-report.json
+```
+
+`--config` accepts either the page array or an object with a `pages` array. Each entry requires `path` and may set `waitFor` and `wait` (milliseconds). Entry-level values override the global `--wait-for` and `--wait`; `"waitFor": null` disables a global selector for that page. Entries from `--page` and `--config` are combined.
+
+`--focus-page` samples use the first size and theme, plus the global `--wait` and network-idle settings; they do not consume per-page selector waits.
+
+### Screenshots
+
+```powershell
+--screenshots "$env:TEMP\qa-shots" --screenshot-full
+```
+
+`--screenshots <dir>` saves a viewport PNG for every page/size/theme combination. `--screenshot-full` additionally saves a full-page PNG and requires `--screenshots`. Files are named `<page-slug>-<short-hash>-<size>-<theme>-viewport.png` and `-full.png`; the short hash keeps names stable while avoiding collisions between similar paths. Captures happen after the configured waits and before the row-click check scrolls the page. Full-page captures are capped at 16000 px and do not necessarily trigger lazy images below the fold.
+
 ## Example report fields
 
-Each combination records the page, size, theme, CLS and its source entries, overflow metrics, DOM baseline summary, row-click point coverage, active dialog count, axe violations, and uncaught exceptions. `summary.flaggedResults` lists the combinations with hard flags.
+Each combination records the page, size, theme, selector and network-idle wait results, screenshot paths, CLS and its source entries, overflow metrics, DOM baseline summary, row-click point coverage, active dialog count, axe violations, and uncaught exceptions. `summary.flaggedResults` lists the combinations with hard flags.
+
+## Tests
+
+Run the smoke suite locally with Node 22+ and Edge/Chrome installed:
+
+```sh
+node tests/smoke.mjs
+```
+
+The fixtures are deliberately simple: a clean page, a broken page, and a page whose content arrives after `load`. The suite checks clean/broken flags, row-click coverage, screenshots, and a BOM-prefixed per-page config with a selector wait. GitHub Actions runs the same commands on Ubuntu with Node 22.
 
 ## Files
 
@@ -108,6 +163,8 @@ Each combination records the page, size, theme, CLS and its source entries, over
 | `references/field-notes.md` | False positives, calibration, and fixes that held up |
 | `references/ze-map-site.md` | Concrete recipe for the ZE map site |
 | `assets/LICENSE-axe-core.txt` | axe-core license text |
+| `tests/` | Smoke fixture pages and `tests/smoke.mjs` |
+| `.github/workflows/ci.yml` | GitHub Actions smoke test |
 
 ## Notes
 

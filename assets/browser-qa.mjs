@@ -15,6 +15,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, '..');
@@ -35,6 +36,9 @@ const argsOf = (name) => {
   return out;
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Fetch/XHR are the requests that produce late page data; images, fonts,
+// media, and worker-script loads would keep a headless audit waiting forever.
+const NETWORK_IDLE_TYPES = new Set(['Fetch', 'XHR']);
 
 function usage() {
   console.log(`ui-regression-qa browser-qa.mjs
@@ -50,7 +54,17 @@ Core options:
   --sizes <list>           Comma-separated WIDTHxHEIGHT list. Default: 1440x1000,390x844
   --themes <list>          Comma-separated values appended as ?theme=<value>. Default: light.
                            Use "none" to append no theme parameter.
-  --wait <ms>              Extra wait after the load event for late data. Default: 2500.
+  --wait <ms>              Extra wait after load/idle/selector waits. Default: 2500.
+
+Late content and per-page waits:
+  --network-idle <ms>      After load, wait until no Fetch/XHR request has been pending
+                           for this long. 0 (default) disables it.
+  --network-idle-timeout <ms>  Maximum network-idle wait. Default: 10000.
+  --wait-for <selector>    Wait until the selector is visible on every page. Default: none.
+  --wait-for-timeout <ms>  Maximum selector wait. Default: 15000.
+  --config <file>          JSON page list for per-page waits. Accepts a page array or
+                           {"pages": [...]}; each entry may have path, waitFor, and wait.
+                           Example: [{"path":"/search/","waitFor":".results","wait":1000}]
 
 Browser:
   --browser <path|name>    Edge/Chrome executable. Auto-detected when omitted.
@@ -64,6 +78,10 @@ Checks:
   --row-selectors <list>   Comma-separated row selectors for full-row hit-area checks.
                            Example: .change-item,.insight-item,.upd-item,.uf-item,.pf-result
   --focus-page <path>      Optional page for a Tab-order/focus-visibility sample; repeat for more.
+
+Capture:
+  --screenshots <dir>      Save a viewport screenshot for each page/size/theme.
+  --screenshot-full        Also save full-page screenshots (requires --screenshots).
 
 Output:
   --out <file>             Write the JSON report to this file and print a compact summary.
@@ -84,8 +102,56 @@ function fatal(message) {
   process.exit(1);
 }
 
-const PAGES = argsOf('--page');
-if (!PAGES.length) fatal('At least one --page is required.');
+function numberArg(name, fallback, min = 0) {
+  const raw = arg(name, null);
+  if (raw === null) return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < min) fatal(`${name} must be a number >= ${min}.`);
+  return value;
+}
+
+function normalizePage(input, label) {
+  if (typeof input === 'string') {
+    if (!input.trim()) fatal(`${label} must be a non-empty path.`);
+    return { path: input, waitFor: undefined, wait: undefined };
+  }
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    fatal(`${label} must be a path string or an object with a path.`);
+  }
+  if (typeof input.path !== 'string' || !input.path.trim()) {
+    fatal(`${label}.path must be a non-empty string.`);
+  }
+  let waitFor;
+  if (Object.prototype.hasOwnProperty.call(input, 'waitFor')) {
+    if (input.waitFor === null || input.waitFor === '') waitFor = null;
+    else if (typeof input.waitFor === 'string') waitFor = input.waitFor.trim() || null;
+    else fatal(`${label}.waitFor must be a CSS selector string or null.`);
+  }
+  let wait;
+  if (Object.prototype.hasOwnProperty.call(input, 'wait')) {
+    wait = Number(input.wait);
+    if (!Number.isFinite(wait) || wait < 0) {
+      fatal(`${label}.wait must be a non-negative number of milliseconds.`);
+    }
+  }
+  return { path: input.path, waitFor, wait };
+}
+
+function loadConfigPages(file) {
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(path.resolve(file), 'utf8').replace(/^\uFEFF/, ''));
+  } catch (error) {
+    fatal(`Cannot read --config ${file}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const entries = Array.isArray(raw) ? raw : raw?.pages;
+  if (!Array.isArray(entries)) {
+    fatal('--config must be a JSON array of pages or an object with a "pages" array.');
+  }
+  return entries.map((entry, index) => normalizePage(entry, `--config pages[${index}]`));
+}
+
+const CLI_PAGES = argsOf('--page');
 const THEMES = (arg('--themes', 'light') || 'none').split(',').map((x) => x.trim()).filter(Boolean);
 const THEME_LIST = THEMES.length ? THEMES : ['none'];
 const OUT = arg('--out');
@@ -93,15 +159,29 @@ const STRICT = has('--strict');
 const BASE_ARG = arg('--base');
 const DIST_ARG = arg('--dist', 'dist');
 let BASE = BASE_ARG ? new URL(BASE_ARG).href.replace(/\/$/, '') : null;
-const WAIT_MS = Math.max(0, Number(arg('--wait', '2500')));
-const LOAD_TIMEOUT_MS = Math.max(1000, Number(arg('--load-timeout', '30000')));
+const WAIT_MS = numberArg('--wait', 2500);
+const LOAD_TIMEOUT_MS = numberArg('--load-timeout', 30000, 1000);
+const WAIT_FOR = (arg('--wait-for', null) || '').trim() || null;
+const WAIT_FOR_TIMEOUT_MS = numberArg('--wait-for-timeout', 15000, 1000);
+const NETWORK_IDLE_MS = numberArg('--network-idle', 0);
+const NETWORK_IDLE_TIMEOUT_MS = numberArg('--network-idle-timeout', 10000, 1000);
 const FOCUS_PAGES = argsOf('--focus-page');
-const FOCUS_STOPS = Math.max(1, Number(arg('--focus-stops', '8')));
+const FOCUS_STOPS = numberArg('--focus-stops', 8, 1);
 const ROW_SELECTORS = (arg('--row-selectors', '') || '').split(',').map((x) => x.trim()).filter(Boolean);
 const BROWSER_ARG = arg('--browser', process.env.UI_QA_BROWSER || process.env.DESIGN_QA_BROWSER || null);
 const CDP_ARG = arg('--cdp', null);
 const AXE_MODE = arg('--axe-mode', 'contrast');
+const CONFIG_PATH = arg('--config', null);
+const SCREENSHOT_DIR = arg('--screenshots', null) ? path.resolve(arg('--screenshots')) : null;
+const SCREENSHOT_FULL = has('--screenshot-full');
 if (!['contrast', 'full'].includes(AXE_MODE)) fatal('--axe-mode must be contrast or full.');
+if (SCREENSHOT_FULL && !SCREENSHOT_DIR) fatal('--screenshot-full requires --screenshots <dir>.');
+const CONFIG_PAGES = CONFIG_PATH ? loadConfigPages(CONFIG_PATH) : [];
+const PAGES = [
+  ...CLI_PAGES.map((page, index) => normalizePage(page, `--page #${index + 1}`)),
+  ...CONFIG_PAGES,
+];
+if (!PAGES.length) fatal('At least one --page or --config page is required.');
 
 function parseSizes(value) {
   const list = String(value || '').split(',').map((x) => x.trim()).filter(Boolean);
@@ -141,6 +221,19 @@ function urlFor(page, theme) {
   const u = new URL(page, BASE.endsWith('/') ? BASE : `${BASE}/`);
   if (theme && theme !== 'none') u.searchParams.set('theme', theme);
   return u.href;
+}
+
+function screenshotBasePath(page, size, theme) {
+  const pagePath = String(page);
+  const slug = pagePath
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80) || 'root';
+  const themePart = String(theme).replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 24) || 'default';
+  const digest = createHash('sha1').update(pagePath).digest('hex').slice(0, 8);
+  return path.join(SCREENSHOT_DIR, `${slug}-${digest}-${size.label}-${themePart}`);
 }
 
 /* ----------------------------------------------------------------------------
@@ -343,6 +436,7 @@ async function launchBrowser() {
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
+    '--disable-dev-shm-usage',
     '--disable-extensions',
     '--disable-background-networking',
     '--disable-sync',
@@ -389,6 +483,7 @@ async function connectCdp(cdpBase) {
   let seq = 0;
   const pending = new Map();
   const loadWaiters = new Set();
+  const inFlight = new Map();
   const state = { exceptions: [] };
 
   ws.addEventListener('message', (event) => {
@@ -404,6 +499,19 @@ async function connectCdp(cdpBase) {
     if (message.method === 'Page.loadEventFired') {
       for (const waiter of [...loadWaiters]) waiter.resolve(true);
       loadWaiters.clear();
+    } else if (message.method === 'Network.requestWillBeSent') {
+      const request = message.params.request || {};
+      if (!NETWORK_IDLE_TYPES.has(message.params.type || '')) return;
+      inFlight.set(message.params.requestId, {
+        url: String(request.url || '').slice(0, 300),
+        type: message.params.type || '',
+        method: request.method || '',
+      });
+    } else if (message.method === 'Network.responseReceived') {
+      const status = Number(message.params.response?.status || 0);
+      if (status >= 400) inFlight.delete(message.params.requestId);
+    } else if (message.method === 'Network.loadingFinished' || message.method === 'Network.loadingFailed') {
+      inFlight.delete(message.params.requestId);
     } else if (message.method === 'Runtime.exceptionThrown') {
       const detail = message.params?.exceptionDetails;
       const text = detail?.exception?.description || detail?.text || 'Uncaught exception';
@@ -447,8 +555,45 @@ async function connectCdp(cdpBase) {
     return { promise, cancel: () => entry.resolve(false) };
   }
 
-  async function navigate(url) {
+  async function waitForNetworkIdle(quietMs, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    let quietSince = null;
+    while (Date.now() < deadline) {
+      if (inFlight.size === 0) {
+        if (quietSince === null) quietSince = Date.now();
+        if (Date.now() - quietSince >= quietMs) return true;
+      } else {
+        quietSince = null;
+      }
+      await sleep(100);
+    }
+    return false;
+  }
+
+  async function waitForSelector(selector, timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    const expression = `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return false;
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+    })()`;
+    while (Date.now() < deadline) {
+      if (await evaluate(expression)) return true;
+      await sleep(100);
+    }
+    return false;
+  }
+
+  async function navigate(url, options = {}) {
+    const waitMs = options.waitMs ?? WAIT_MS;
+    const waitFor = options.waitFor ?? null;
+    const idleMs = options.idleMs ?? NETWORK_IDLE_MS;
+    const idleTimeoutMs = options.idleTimeoutMs ?? NETWORK_IDLE_TIMEOUT_MS;
+    const selectorTimeoutMs = options.selectorTimeoutMs ?? WAIT_FOR_TIMEOUT_MS;
     state.exceptions = [];
+    inFlight.clear();
     const load = waitForLoad(LOAD_TIMEOUT_MS);
     const result = await send('Page.navigate', { url });
     if (result.errorText) {
@@ -456,8 +601,31 @@ async function connectCdp(cdpBase) {
       throw new Error(`Navigation failed for ${url}: ${result.errorText}`);
     }
     const loaded = await load.promise;
-    await sleep(WAIT_MS);
-    return { loaded, errorText: result.errorText || null };
+    let selectorFound = null;
+    let selectorError = null;
+    if (waitFor) {
+      try {
+        selectorFound = await waitForSelector(waitFor, selectorTimeoutMs);
+      } catch (error) {
+        selectorFound = false;
+        selectorError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    let networkIdle = null;
+    let networkIdlePending = [];
+    if (idleMs > 0) {
+      networkIdle = await waitForNetworkIdle(idleMs, idleTimeoutMs);
+      if (!networkIdle) networkIdlePending = [...inFlight.values()].slice(0, 10);
+    }
+    await sleep(waitMs);
+    return {
+      loaded,
+      errorText: result.errorText || null,
+      selectorFound,
+      selectorError,
+      networkIdle,
+      networkIdlePending,
+    };
   }
 
   await send('Page.enable');
@@ -473,7 +641,30 @@ async function connectCdp(cdpBase) {
     } catch { /* browser may already be gone */ }
   }
 
-  return { ws, send, evaluate, navigate, state, closeBrowser };
+  async function captureScreenshot(filePath, fullPage = false) {
+    let response;
+    let truncated = false;
+    if (fullPage) {
+      const metrics = await send('Page.getLayoutMetrics');
+      const content = metrics.cssContentSize || metrics.contentSize;
+      const width = Math.max(1, Math.ceil(content.width || 1));
+      const fullHeight = Math.ceil(content.height || 1);
+      const height = Math.max(1, Math.min(16000, fullHeight));
+      truncated = fullHeight > height;
+      response = await send('Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true,
+        captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width, height, scale: 1 },
+      });
+    } else {
+      response = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    }
+    fs.writeFileSync(filePath, Buffer.from(response.data, 'base64'));
+    return { truncated };
+  }
+
+  return { ws, send, evaluate, navigate, state, closeBrowser, captureScreenshot };
 }
 
 const CLS_OBSERVER = `(() => {
@@ -570,13 +761,19 @@ const ROW_HELPER = `(selectors) => {
   return out;
 }`;
 
-async function runChecks(page, theme, size) {
+async function runChecks(pageInfo, theme, size) {
+  const page = pageInfo.path;
+  const waitFor = pageInfo.waitFor === undefined ? WAIT_FOR : pageInfo.waitFor;
+  const waitMs = pageInfo.wait ?? WAIT_MS;
   const result = {
     page,
     theme,
     size: size.label,
     url: null,
     loadTimedOut: false,
+    waitFor: null,
+    networkIdle: null,
+    screenshots: [],
     cls: null,
     overflow: null,
     dom: null,
@@ -595,9 +792,23 @@ async function runChecks(page, theme, size) {
     deviceScaleFactor: 1,
     mobile: size.width < 600,
   });
-  const nav = await cdp.navigate(url);
+  const nav = await cdp.navigate(url, {
+    waitMs,
+    waitFor,
+    idleMs: NETWORK_IDLE_MS,
+    idleTimeoutMs: NETWORK_IDLE_TIMEOUT_MS,
+    selectorTimeoutMs: WAIT_FOR_TIMEOUT_MS,
+  });
   result.loadTimedOut = !nav.loaded;
   if (!nav.loaded) result.notes.push('Page load event timed out; results may be incomplete.');
+  result.waitFor = waitFor ? { selector: waitFor, found: nav.selectorFound, error: nav.selectorError } : null;
+  result.networkIdle = NETWORK_IDLE_MS > 0 ? {
+    quietMs: NETWORK_IDLE_MS,
+    reached: nav.networkIdle,
+    ...(nav.networkIdle ? {} : { pending: nav.networkIdlePending }),
+  } : null;
+  if (nav.selectorFound === false) result.notes.push(`Selector wait failed: ${waitFor}`);
+  if (nav.networkIdle === false) result.notes.push(`Network idle wait timed out after ${NETWORK_IDLE_TIMEOUT_MS}ms.`);
 
   const clsRaw = await cdp.evaluate("JSON.stringify({ value: +(window.__cls || 0).toFixed(5), entries: (window.__clsEntries || []).slice(-10) })");
   result.cls = JSON.parse(clsRaw);
@@ -606,6 +817,22 @@ async function runChecks(page, theme, size) {
     ...overflow,
     overflowing: overflow.docScrollWidth > overflow.clientWidth + 1,
   };
+
+  if (SCREENSHOT_DIR) {
+    const base = screenshotBasePath(page, size, theme);
+    try {
+      await cdp.captureScreenshot(`${base}-viewport.png`, false);
+      result.screenshots.push({ kind: 'viewport', path: `${base}-viewport.png` });
+      if (SCREENSHOT_FULL) {
+        const full = await cdp.captureScreenshot(`${base}-full.png`, true);
+        result.screenshots.push({ kind: 'full', path: `${base}-full.png`, truncated: Boolean(full.truncated) });
+        if (full.truncated) result.notes.push('Full-page screenshot truncated at 16000px.');
+      }
+    } catch (error) {
+      result.screenshotError = error instanceof Error ? error.message : String(error);
+      result.notes.push(`Screenshot capture failed: ${result.screenshotError}`);
+    }
+  }
 
   if (checkDomSource) {
     try {
@@ -674,6 +901,11 @@ async function runChecks(page, theme, size) {
   if (result.axe && result.axe.count > 0) flags.axe = result.axe.count;
   if (result.axe && result.axe.error) flags.axeError = result.axe.error.slice(0, 120);
   if (result.domError) flags.domError = result.domError.slice(0, 120);
+  if (result.waitFor?.error) {
+    flags.waitFor = `${result.waitFor.selector}: ${result.waitFor.error}`.slice(0, 180);
+  } else if (result.waitFor && result.waitFor.found === false) {
+    flags.waitFor = `${result.waitFor.selector} not visible within ${WAIT_FOR_TIMEOUT_MS}ms`;
+  }
   if (result.exceptions.length) flags.exceptions = result.exceptions.slice(0, 3);
   result.flags = flags;
 
@@ -744,6 +976,13 @@ async function main() {
       fatal(`--dist directory not found: ${DIST}`);
     }
   }
+  if (SCREENSHOT_DIR) {
+    try {
+      fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+    } catch (error) {
+      fatal(`Cannot create screenshots directory ${SCREENSHOT_DIR}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   if (!NO_AXE) {
     axePath = resolveAsset(arg('--axe', null), 'axe.min.js');
@@ -777,10 +1016,19 @@ async function main() {
     meta: {
       base: BASE,
       dist: DIST,
-      pages: PAGES,
+      pages: PAGES.map((page) => ({
+        path: page.path,
+        waitFor: page.waitFor === undefined ? WAIT_FOR : page.waitFor,
+        wait: page.wait ?? WAIT_MS,
+      })),
       sizes: SIZES,
       themes: THEME_LIST,
       waitMs: WAIT_MS,
+      waitFor: WAIT_FOR,
+      waitForTimeoutMs: WAIT_FOR_TIMEOUT_MS,
+      networkIdleMs: NETWORK_IDLE_MS,
+      networkIdleTimeoutMs: NETWORK_IDLE_TIMEOUT_MS,
+      screenshots: SCREENSHOT_DIR ? { dir: SCREENSHOT_DIR, fullPage: SCREENSHOT_FULL } : null,
       node: process.version,
       axe: axeSource ? { path: axePath, mode: AXE_MODE } : null,
       checkDom: checkDomSource ? checkDomPath : null,
@@ -801,7 +1049,7 @@ async function main() {
   for (const page of PAGES) {
     for (const theme of THEME_LIST) {
       for (const size of SIZES) {
-        process.stderr.write(`QA ${page} | ${size.label} | ${theme}\n`);
+        process.stderr.write(`QA ${page.path} | ${size.label} | ${theme}\n`);
         const result = await runChecks(page, theme, size);
         report.results.push(result);
       }

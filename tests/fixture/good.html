@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ui-regression-qa clean fixture</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; font-family: system-ui, sans-serif; background: #fff; color: #111; line-height: 1.5; }
+    h1 { margin: 0 0 12px; font-size: 28px; }
+    h2 { margin: 20px 0 8px; font-size: 20px; }
+    .qa-row { margin: 16px 0; background: #f1f3f5; border: 1px solid #9aa4af; border-radius: 8px; }
+    .qa-row a { display: block; padding: 14px 16px; color: #0b3d91; font-weight: 600; text-decoration: none; }
+    button { min-height: 44px; padding: 10px 16px; border: 0; border-radius: 6px; color: #fff; background: #0b3d91; font: inherit; }
+    .note { color: #333; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Clean fixture</h1>
+    <h2>Whole-row link</h2>
+    <div class="qa-row"><a href="#target">A link that fills the row</a></div>
+    <p id="target">The row should be clickable across its whole area.</p>
+    <h2>Controls</h2>
+    <p><button type="button">Continue</button></p>
+    <p class="note">This page is intentionally clean; the smoke test expects no flags.</p>
+  </main>
+</body>
+</html>

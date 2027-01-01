@@ -4,7 +4,7 @@ title: ZE map site QA recipe
 
 # ZE map site — QA recipe
 
-This is the concrete recipe for `E:\Astro-code\ze-map-site` as of 2026-12-31. Verify paths and tools if the project moves.
+This is the concrete recipe for `E:\Astro-code\ze-map-site` as of 2027-01-01. Verify paths and tools if the project moves.
 
 ## Build and serve
 
@@ -54,7 +54,7 @@ node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
   --page "/edit/ze_dreamin/" `
   --sizes 1440x1000,768x900,390x844,320x700 `
   --themes light,dark `
-  --wait 3500 `
+  --wait 3500 --network-idle 500 `
   --row-selectors ".change-item,.insight-item,.upd-item,.uf-item,.pf-result" `
   --focus-page "/" --focus-page "/account/" --focus-page "/edit/ze_dreamin/" `
   --out "$env:TEMP\ze-map-qa.json"
@@ -62,12 +62,42 @@ node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
 
 For a quick smoke run while iterating, use fewer pages and only 1440/390 light.
 
+## Per-page waits
+
+Search and other late DOM is more reliable with a visible-selector wait than one fixed delay. The helper accepts a page config; the standard CLI page list and config pages can be combined.
+
+```json
+{
+  "pages": [
+    { "path": "/", "waitFor": ".change-item" },
+    { "path": "/maps/" },
+    { "path": "/maps/ze_dreamin/", "waitFor": ".detail-stats" },
+    { "path": "/search/?q=%E6%A2%A6%E4%B9%8B%E9%9F%B5", "waitFor": ".pf-result", "wait": 800 },
+    { "path": "/account/", "wait": 1500 },
+    { "path": "/changelogs/", "waitFor": ".upd-item" },
+    { "path": "/updates/", "waitFor": ".uf-item" }
+  ]
+}
+```
+
+```powershell
+node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
+  --dist dist --config ze-map-qa-pages.json `
+  --sizes 1440x1000,390x844 --themes light,dark `
+  --network-idle 500 --wait 1000 `
+  --row-selectors ".change-item,.insight-item,.upd-item,.uf-item,.pf-result" `
+  --focus-page "/" --focus-page "/account/" --focus-page "/edit/ze_dreamin/" `
+  --out "$env:TEMP\ze-map-qa.json"
+```
+
+For a targeted visual pass, add `--screenshots "$env:TEMP\ze-map-shots" --screenshot-full`. A full matrix of full-page PNGs is large; prefer a smaller page set when capturing.
+
 ## Known local caveats
 
 - The local static server has no worker API. `/account/` can keep showing a guest/error-ish state or differ from production signed-in behavior. Test the real backend when it matters.
 - `/edit/ze_dreamin/` had 15 local image 404s because the simple static server does not serve `/terr`; production image paths returned 200. Do not classify those as product defects without checking production.
-- Search uses Pagefind; results arrive asynchronously. Give it at least 3–4 seconds (the helper defaults to 2.5 seconds, so pass `--wait 3500` or more).
-- Detail pages with videos may fill captions/titles from a later API call. Check the rendered page after a longer wait or production.
+- Search uses Pagefind; results arrive asynchronously from a worker. `--network-idle` alone does not see worker Fetch requests, so use a page-specific `waitFor: ".pf-result"` or give it at least 3–4 seconds.
+- Detail pages with videos may fill captions/titles from a later API call. Use a `waitFor` selector for the late block, increase `--wait`, or verify the state on production.
 - Use the helper's `--themes` rather than manually appending theme parameters.
 
 ## Current selectors worth checking
@@ -100,7 +130,7 @@ Before verifying production, confirm the GitHub Actions deploy run for the commi
 node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
   --base https://ze-map.cn `
   --page "/account/" --page "/maps/ze_dreamin/" --page "/search/?q=%E6%A2%A6" `
-  --sizes 1440x1000,390x844 --themes light --wait 4000 `
+  --sizes 1440x1000,390x844 --themes light --network-idle 500 --wait 4000 `
   --out "$env:TEMP\ze-map-live-qa.json"
 ```
 

@@ -4,7 +4,7 @@ description: "Run repeatable browser QA on a built web UI: responsive overflow a
 compatibility: "Requires Node.js 22+ and a local Chromium browser (Microsoft Edge or Google Chrome). The helper launches the browser headlessly."
 license: MIT
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   source: "https://github.com/hhjjdsj/ui-regression-qa"
 ---
 
@@ -46,16 +46,17 @@ This skill supplies runtime checks and evidence. Pair it with a design-review wo
    node "<skill-dir>/assets/browser-qa.mjs" `
      --dist dist `
      --page "/" --page "/maps/" --page "/search/?q=..." --page "/account/" `
-     --sizes 1440x1000,768x900,390x844,320x700 `
-     --themes light,dark `
-     --wait 3500 `
-     --row-selectors ".row-a,.row-b" `
-     --focus-page "/" --focus-page "/account/" `
-     --out qa-report.json
+   --sizes 1440x1000,768x900,390x844,320x700 `
+   --themes light,dark `
+   --network-idle 500 --wait 1500 `
+   --row-selectors ".row-a,.row-b" `
+   --focus-page "/" --focus-page "/account/" `
+   --out qa-report.json
    ```
 
 - Use `--base https://example.com` to test an existing server or production; no local server starts.
-- `--wait` is the extra delay after the load event for late data (search index, API responses, video metadata). Increase it for those pages.
+- `--wait` is the extra delay after the load and wait conditions. Use `--network-idle <ms>` for late Fetch/XHR data and `--wait-for <selector>` for visible DOM that arrives asynchronously. Use `--config qa-pages.json` for per-page `waitFor` / `wait`; see the README for the small JSON shape.
+- `--screenshots <dir>` saves viewport PNGs; add `--screenshot-full` for full-page captures (capped at 16000 px). Captures happen before row-click scrolling.
 - `--axe-mode full` runs all axe rules; the default `contrast` runs only `color-contrast`.
 - `--themes none` appends no theme query parameter.
 - `--browser <path>` overrides auto-detection. `--cdp <port>` attaches to an existing DevTools browser (the caller owns its lifecycle).
@@ -69,6 +70,7 @@ For a normal frontend change:
 - **Sizes:** 1440, 768, 390, **320**. The 320 pass is required even when the design target is 390.
 - **Themes:** light and dark whenever query-selected or system-selected themes exist.
 - **States:** default, loading, empty, error, success, long text, and partial data. The helper navigates pages; it does not open menus or mock APIs. Exercise state transitions separately when they matter.
+- **Late content:** set `--wait-for` per page (via `--config`) for selectors that appear after load, and `--network-idle` for Fetch/XHR data. Do not rely on one fixed `--wait` for every async page.
 - **Interaction:** keyboard tab order and visible focus; full-row click areas; nested panels/dialogs; skip link on long navigation.
 
 The helper checks these automatically per page/size/theme:
@@ -121,6 +123,7 @@ A useful QA report states:
 - page, width, theme, and state tested;
 - what passed, what failed, and the measured value;
 - a reproducible sample (selector, dimensions, CLS sources, focus stop, axe node);
+- screenshot paths when screenshots were captured;
 - which items are false positives or unverified (for example, a missing local API);
 - the post-fix regression and production verification, if deployed.
 
