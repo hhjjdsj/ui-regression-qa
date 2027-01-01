@@ -15,9 +15,24 @@ It packages checks that are easy to skip in manual review:
 - active dialogs and uncaught JS exceptions
 - optional Fetch/XHR network-idle and visible-selector waits for async content
 - optional per-page interaction steps (click, fill, press, waitFor, wait)
+- optional page-level semantic assertions (DOM, URL, title)
 - optional viewport and full-page screenshots per size and theme
 
 The repository root **is** the skill bundle (`ui-regression-qa/`). `SKILL.md` is the agent-facing skill definition; `assets/browser-qa.mjs` is the standalone runner. The frontmatter follows the [Agent Skills specification](https://agentskills.io/specification). Keep the directory name `ui-regression-qa` so it matches the skill name.
+
+## What this proves — and what it does not
+
+A clean report is **preflight evidence**, not release approval. Under the configured pages, sizes, themes, and states, it shows that the runner did not detect a hard flag for overflow, contrast, CLS, DOM baseline, row-click coverage, or configured interaction/assertion failures.
+
+It does **not** by itself prove:
+
+- that search results, map metadata, rankings, or API data are semantically correct — add page assertions and site-owned API/data tests;
+- that writes, favorites, edits, or permissions persist — use a journey/backend test and a real account;
+- that unconfigured states (empty, error, loading, signed-in, partial data) are sound;
+- full WCAG/ARIA conformance, screen-reader behavior, or complete keyboard interaction;
+- cross-browser rendering, performance, or production behavior (use `--base` for a production check).
+
+Use it to catch visible UI breakage and make a regression reproducible; use site-owned semantic tests for product correctness. Exit code 0 by itself should not approve a deploy.
 
 ## Requirements
 
@@ -125,9 +140,9 @@ node "<path-to-ui-regression-qa>/assets/browser-qa.mjs" `
   --out qa-report.json
 ```
 
-`--config` accepts either the page array or an object with a `pages` array. Each entry requires `path` and may set `waitFor`, `wait` (milliseconds), and `steps`. Entry-level values override the global `--wait-for` and `--wait`; `"waitFor": null` disables a global selector for that page. Entries from `--page` and `--config` are combined.
+`--config` accepts either the page array or an object with a `pages` array. Each entry requires `path` and may set `waitFor`, `wait` (milliseconds), `steps`, and `assertions`. Entry-level values override the global `--wait-for` and `--wait`; `"waitFor": null` disables a global selector for that page. Entries from `--page` and `--config` are combined.
 
-`--focus-page` samples use the first size and theme, plus the global `--wait` and network-idle settings; they do not consume per-page selector waits.
+`--focus-page` samples use the first size and theme, plus the global `--wait` and network-idle settings; they do not consume per-page selector waits, steps, or assertions.
 
 ### Interaction steps
 
@@ -166,6 +181,46 @@ Other behavior:
 - Steps are aimed at in-page state changes. A step that navigates is not awaited automatically; use separate page entries for page transitions.
 - The helper does not store credentials or perform authentication. To audit a signed-in state, attach to an already-authenticated browser with `--cdp` plus `--base`, or prepare the session outside the helper. If you do drive a login form with `fill`/`click`, keep credentials out of committed config files.
 
+### Semantic assertions
+
+Page entries can include an `assertions` array. Assertions run after the steps and before the final overflow/DOM/axe checks; they evaluate the final page state and are reported whether they pass or fail. A failed assertion is a hard `assertions` flag, but all assertions and the remaining checks still run.
+
+Each assertion is an object with at least one condition:
+
+| Condition | Needs selector | Meaning |
+|---|---|---|
+| `count`, `minCount`, `maxCount` | yes | Matching-element count |
+| `textIncludes`, `textEquals` | yes | Whitespace-normalized, case-sensitive element text (default element at `index: 0`) |
+| `attribute` + `attributeValue` | yes | Exact attribute value; use `null` to assert the attribute is absent |
+| `value` | yes | DOM `value` property of the element |
+| `urlIncludes`, `urlEquals` | no | Current document URL |
+| `titleIncludes`, `titleEquals` | no | Document title |
+
+Optional fields: `selector`, `index` (zero-based), and `name` (used in the failure summary).
+
+```json
+{
+  "pages": [
+    {
+      "path": "/search/?q=example",
+      "waitFor": ".search-result",
+      "steps": [
+        { "type": "click", "selector": ".search-submit" }
+      ],
+      "assertions": [
+        { "name": "search returned results", "selector": ".search-result", "minCount": 1 },
+        { "name": "first result matches", "selector": ".search-result a", "textIncludes": "Example" },
+        { "name": "URL stayed on search", "urlIncludes": "/search/" }
+      ]
+    }
+  ]
+}
+```
+
+Each result has `assertions: [{ index, name, ok, failures }]`. The `assertions` flag includes the failed count and first failure; the full detail stays in the result.
+
+These conditions verify rendered DOM, URL, and title only. They do not verify API response bodies, data relationships, persistence, or permissions; keep those assertions in site-owned API/data/journey tests.
+
 ### Screenshots
 
 ```powershell
@@ -176,7 +231,7 @@ Other behavior:
 
 ## Example report fields
 
-Each combination records the page/final URL, size, theme, selector and network-idle wait results, step outcomes, screenshot paths, CLS and its source entries, overflow metrics, DOM baseline summary, row-click point coverage, active dialog count, axe violations, and uncaught exceptions. `summary.flaggedResults` lists the combinations with hard flags.
+Each combination records the page/final URL, size, theme, selector and network-idle wait results, step outcomes, assertion results, screenshot paths, CLS and its source entries, overflow metrics, DOM baseline summary, row-click point coverage, active dialog count, axe violations, and uncaught exceptions. `summary.flaggedResults` lists the combinations with hard flags.
 
 ## Tests
 
@@ -186,7 +241,7 @@ Run the smoke suite locally with Node 22+ and Edge/Chrome installed:
 node tests/smoke.mjs
 ```
 
-The fixtures include a clean page, a broken page, a page whose content arrives after `load`, and an interactive page. The suite checks clean/broken flags, row-click coverage, screenshots, a BOM-prefixed per-page config with a selector wait, interaction steps that open a dialog and fill/press/click it, and the flag raised when a step cannot find its target. GitHub Actions runs the same commands on Ubuntu with Node 22.
+The fixtures include a clean page, a broken page, a page whose content arrives after `load`, and an interactive page. The suite checks clean/broken flags, row-click coverage, screenshots, a BOM-prefixed per-page config with a selector wait, interaction steps that open a dialog and fill/press/click it, passing semantic assertions, and separate hard flags for a step and an assertion that fail. GitHub Actions runs the same commands on Ubuntu with Node 22.
 
 ## Files
 

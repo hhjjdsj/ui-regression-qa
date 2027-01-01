@@ -131,8 +131,19 @@ fs.writeFileSync(
           { type: 'waitFor', selector: '#applied' },
           { type: 'wait', ms: 100 },
         ],
+        assertions: [
+          { name: 'dialog is open', selector: '#panel', attribute: 'open', attributeValue: '' },
+          { name: 'query was filled', selector: '#query', value: 'ze' },
+          { name: 'applied result is present', selector: '#applied', count: 1, textIncludes: 'low-contrast' },
+          { name: 'url contains the fixture path', urlIncludes: '/interactive.html' },
+          { name: 'title describes the fixture', titleIncludes: 'interactive fixture' },
+        ],
       },
-      { path: '/broken.html', steps: [{ type: 'click', selector: '.missing-step-target' }] },
+      {
+        path: '/broken.html',
+        steps: [{ type: 'click', selector: '.missing-step-target' }],
+        assertions: [{ name: 'broken fixture has a row', selector: '.qa-row', count: 1 }],
+      },
     ],
   })}`,
   'utf8',
@@ -170,6 +181,9 @@ assert.ok(Object.prototype.hasOwnProperty.call(interactive.flags, 'unlabeledFiel
 assert.ok(Object.prototype.hasOwnProperty.call(interactive.flags, 'axe'));
 assert.ok(interactive.finalUrl && interactive.finalUrl.endsWith('/interactive.html'));
 pass('click, waitFor, fill, press, and wait steps reach the final dialog state');
+assert.equal(interactive.assertions.length, 5);
+assert.ok(interactive.assertions.every((assertion) => assertion.ok), `all interactive assertions should pass: ${JSON.stringify(interactive.assertions)}`);
+pass('passing semantic assertions cover attribute, value, count, text, URL, and title');
 
 const failedStep = resultFor(configReport, '/broken.html');
 assert.equal(failedStep.steps.length, 1);
@@ -177,6 +191,11 @@ assert.equal(failedStep.steps[0].status, 'error');
 assert.match(failedStep.steps[0].error, /no element matches selector/);
 assert.ok(Object.prototype.hasOwnProperty.call(failedStep.flags, 'steps'));
 pass('a failing interaction step is reported as a hard flag');
+assert.equal(failedStep.assertions.length, 1);
+assert.equal(failedStep.assertions[0].ok, false);
+assert.match(failedStep.assertions[0].failures[0], /count: expected 1, got 0/);
+assert.ok(Object.prototype.hasOwnProperty.call(failedStep.flags, 'assertions'));
+pass('a failing semantic assertion is reported separately from step failures');
 
 fs.rmSync(tempDir, { recursive: true, force: true });
 console.log('All ui-regression-qa smoke checks passed.');

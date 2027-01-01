@@ -1,16 +1,20 @@
 ---
 name: ui-regression-qa
-description: "Run repeatable browser QA on a built web UI: responsive overflow at 320/390/768/1440, color contrast, CLS, keyboard focus, full-row click coverage, baseline DOM accessibility, and async state checks. Use after layout, theme, interaction, or loading-state changes; when asked to QA, test, or regression-check a page; or before deploying a UI fix."
+description: "Run repeatable browser QA on a built web UI: responsive overflow at 320/390/768/1440, color contrast, CLS, keyboard focus, full-row click coverage, baseline DOM accessibility, async state checks, and configurable page assertions. Use after layout, theme, interaction, or loading-state changes; when asked to QA, test, or regression-check a page; or before deploying a UI fix."
 compatibility: "Requires Node.js 22+ and a local Chromium browser (Microsoft Edge or Google Chrome). The helper launches the browser headlessly."
 license: MIT
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
   source: "https://github.com/hhjjdsj/ui-regression-qa"
 ---
 
 # UI Regression QA
 
 The rendered browser is the source of truth. Source inspection guides what to test, but report only what the rendered page proves at a stated viewport, theme, and state.
+
+## Scope
+
+A clean result is preflight evidence, not release approval. This skill cannot establish that search/map data is semantically correct, that writes persist, that unconfigured or signed-in states work, or that the UI meets full WCAG, cross-browser, and performance expectations. Use page-level `assertions` where useful, but keep data/API/journey tests site-owned. Report exit code 0 as "no detected preflight flags under the tested matrix", never as "quality approved".
 
 This skill supplies runtime checks and evidence. Pair it with a design-review workflow for visual direction, copy, or design judgment (for example, the `anti-ai-frontend` skill if your host has it) rather than treating this file as a redesign guide. Do not turn personal taste or a heuristic into a "defect" without reproduction.
 
@@ -55,7 +59,7 @@ This skill supplies runtime checks and evidence. Pair it with a design-review wo
    ```
 
 - Use `--base https://example.com` to test an existing server or production; no local server starts.
-- `--wait` is the extra delay after the load and wait conditions. Use `--network-idle <ms>` for late Fetch/XHR data and `--wait-for <selector>` for visible DOM that arrives asynchronously. Use `--config qa-pages.json` for per-page `waitFor` / `wait` / `steps`; see the README for the small JSON shape.
+- `--wait` is the extra delay after the load and wait conditions. Use `--network-idle <ms>` for late Fetch/XHR data and `--wait-for <selector>` for visible DOM that arrives asynchronously. Use `--config qa-pages.json` for per-page `waitFor` / `wait` / `steps` / `assertions`; see the README for the small JSON shape.
 - `--screenshots <dir>` saves viewport PNGs; add `--screenshot-full` for full-page captures (capped at 16000 px). Captures happen before row-click scrolling.
 - `--axe-mode full` runs all axe rules; the default `contrast` runs only `color-contrast`.
 - `--themes none` appends no theme query parameter.
@@ -105,10 +109,11 @@ The loading-to-loaded jump is a design state problem, not just a metric:
 - Keep async fetches and late metadata in the test: local API stubs can make a page look cleaner than production. Test against the real backend when available, or explicitly mark that state as unverified.
 - Measure CLS in a clean browser context. Instrumentation and injected test scripts can create layout shifts that the page never had.
 
-## Interaction steps and auth
+## Steps, assertions, and auth
 
-- Page config `steps` support `click`, `waitFor`, `wait`, `fill`, and `press`. Final overflow, DOM, row-click, dialog, axe, and screenshot evidence is collected after the steps, so it describes the state you revealed.
+- Page config `steps` support `click`, `waitFor`, `wait`, `fill`, and `press`; final overflow, DOM, row-click, dialog, axe, and screenshot evidence is collected after the steps, so it describes the state you revealed.
 - `click` uses a real mouse event at the target center; `fill` supports input/textarea/select and dispatches `input`/`change`. If a step fails (missing, hidden, covered, disabled, or wait timeout), the step log records it and later steps stop.
+- Page config `assertions` run after steps and before the final checks. Supported conditions: element counts, normalized text, attribute/value, document URL, and title. A failed assertion is a hard `assertions` flag; other assertions and checks still run. These are rendered-state checks, not API/data/persistence correctness.
 - Step navigation is not awaited automatically. Test page-to-page transitions as separate page entries rather than clicks.
 - The helper does not authenticate. For signed-in state, attach to an already-authenticated browser via `--cdp` (with `--base`) or prepare the session outside the helper. Never commit credentials in config.
 
@@ -130,6 +135,7 @@ A useful QA report states:
 - page, width, theme, and state tested;
 - what passed, what failed, and the measured value;
 - a reproducible sample (selector, dimensions, CLS sources, focus stop, axe node);
+- assertion results when semantic assertions were configured;
 - screenshot paths when screenshots were captured;
 - which items are false positives or unverified (for example, a missing local API);
 - the post-fix regression and production verification, if deployed.

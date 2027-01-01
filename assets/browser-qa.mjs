@@ -77,11 +77,15 @@ Late content and per-page waits:
   --wait-for <selector>    Wait until the selector is visible on every page. Default: none.
   --wait-for-timeout <ms>  Maximum selector wait. Default: 15000.
   --config <file>          JSON page list for per-page waits. Accepts a page array or
-                           {"pages": [...]}; each entry may have path, waitFor, wait, and steps.
+                           {"pages": [...]}; each entry may have path, waitFor, wait, steps,
+                           and assertions.
                            Example: [{"path":"/","waitFor":".ready","steps":[
                              {"type":"click","selector":".menu-button"}]}]
                            Steps: click (selector[, index]), waitFor (selector[, timeoutMs]),
                            wait (ms), fill (selector, value[, index]), press (key).
+                           Assertions: count/minCount/maxCount, textIncludes/textEquals,
+                           attribute/attributeValue, value, urlIncludes/urlEquals,
+                           titleIncludes/titleEquals; optional selector/index/name.
 
 Browser:
   --browser <path|name>    Edge/Chrome executable. Auto-detected when omitted.
@@ -182,10 +186,89 @@ function normalizeStep(input, label) {
   fatal(`${label}.type must be one of click, waitFor, wait, fill, press.`);
 }
 
+function normalizeAssertion(input, label) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) fatal(`${label} must be an object.`);
+  const hasOwn = (key) => Object.prototype.hasOwnProperty.call(input, key);
+  const allowed = new Set([
+    'name', 'selector', 'index',
+    'count', 'minCount', 'maxCount',
+    'textIncludes', 'textEquals',
+    'attribute', 'attributeValue', 'value',
+    'urlIncludes', 'urlEquals', 'titleIncludes', 'titleEquals',
+  ]);
+  for (const key of Object.keys(input)) {
+    if (!allowed.has(key)) fatal(`${label}.${key} is not a supported assertion field.`);
+  }
+  const assertion = {};
+  if (hasOwn('name')) {
+    if (typeof input.name !== 'string') fatal(`${label}.name must be a string.`);
+    assertion.name = input.name;
+  }
+  if (hasOwn('selector')) {
+    if (typeof input.selector !== 'string' || !input.selector.trim()) {
+      fatal(`${label}.selector must be a non-empty string.`);
+    }
+    assertion.selector = input.selector.trim();
+  }
+  if (hasOwn('index')) {
+    if (!Number.isInteger(input.index) || input.index < 0) {
+      fatal(`${label}.index must be a non-negative integer.`);
+    }
+    assertion.index = input.index;
+  }
+  for (const field of ['count', 'minCount', 'maxCount']) {
+    if (!hasOwn(field)) continue;
+    if (!Number.isInteger(input[field]) || input[field] < 0) {
+      fatal(`${label}.${field} must be a non-negative integer.`);
+    }
+    assertion[field] = input[field];
+  }
+  if (assertion.minCount !== undefined && assertion.maxCount !== undefined && assertion.minCount > assertion.maxCount) {
+    fatal(`${label}.minCount cannot exceed maxCount.`);
+  }
+  for (const field of [
+    'textIncludes', 'textEquals', 'value',
+    'urlIncludes', 'urlEquals', 'titleIncludes', 'titleEquals',
+  ]) {
+    if (!hasOwn(field)) continue;
+    if (typeof input[field] !== 'string') fatal(`${label}.${field} must be a string.`);
+    assertion[field] = input[field];
+  }
+  if (hasOwn('attribute')) {
+    if (typeof input.attribute !== 'string' || !input.attribute.trim()) {
+      fatal(`${label}.attribute must be a non-empty string.`);
+    }
+    if (!hasOwn('attributeValue')) {
+      fatal(`${label}.attributeValue is required when attribute is set (use null to assert absence).`);
+    }
+    if (input.attributeValue !== null && typeof input.attributeValue !== 'string') {
+      fatal(`${label}.attributeValue must be a string or null.`);
+    }
+    assertion.attribute = input.attribute.trim();
+    assertion.attributeValue = input.attributeValue;
+  } else if (hasOwn('attributeValue')) {
+    fatal(`${label}.attributeValue requires attribute.`);
+  }
+  const domCondition = ['count', 'minCount', 'maxCount', 'textIncludes', 'textEquals', 'attribute', 'value']
+    .some((field) => assertion[field] !== undefined);
+  const topCondition = ['urlIncludes', 'urlEquals', 'titleIncludes', 'titleEquals']
+    .some((field) => assertion[field] !== undefined);
+  if (!domCondition && !topCondition) {
+    fatal(`${label} must define at least one assertion condition.`);
+  }
+  if (domCondition && assertion.selector === undefined) {
+    fatal(`${label}.selector is required for DOM assertion conditions.`);
+  }
+  if (assertion.index !== undefined && assertion.selector === undefined) {
+    fatal(`${label}.index requires selector.`);
+  }
+  return assertion;
+}
+
 function normalizePage(input, label) {
   if (typeof input === 'string') {
     if (!input.trim()) fatal(`${label} must be a non-empty path.`);
-    return { path: input, waitFor: undefined, wait: undefined, steps: [] };
+    return { path: input, waitFor: undefined, wait: undefined, steps: [], assertions: [] };
   }
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     fatal(`${label} must be a path string or an object with a path.`);
@@ -211,7 +294,12 @@ function normalizePage(input, label) {
     if (!Array.isArray(input.steps)) fatal(`${label}.steps must be an array.`);
     steps = input.steps.map((step, index) => normalizeStep(step, `${label}.steps[${index}]`));
   }
-  return { path: input.path, waitFor, wait, steps };
+  let assertions = [];
+  if (Object.prototype.hasOwnProperty.call(input, 'assertions')) {
+    if (!Array.isArray(input.assertions)) fatal(`${label}.assertions must be an array.`);
+    assertions = input.assertions.map((assertion, index) => normalizeAssertion(assertion, `${label}.assertions[${index}]`));
+  }
+  return { path: input.path, waitFor, wait, steps, assertions };
 }
 
 function loadConfigPages(file) {
@@ -923,6 +1011,87 @@ const STEP_FILL_HELPER = String.raw`(selector, index, value) => {
   return { ok: true, valueLength: String(el.value).length };
 }`;
 
+const ASSERTION_HELPER = String.raw`(assertions) => {
+  const normalize = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const quote = (value) => JSON.stringify(value);
+  return assertions.map((assertion, index) => {
+    const failures = [];
+    if (assertion.selector !== undefined) {
+      let matches = [];
+      try {
+        matches = [...document.querySelectorAll(assertion.selector)];
+      } catch (error) {
+        failures.push('invalid selector: ' + error.message);
+      }
+      const count = matches.length;
+      if (assertion.count !== undefined && count !== assertion.count) {
+        failures.push('count: expected ' + assertion.count + ', got ' + count);
+      }
+      if (assertion.minCount !== undefined && count < assertion.minCount) {
+        failures.push('minCount: expected at least ' + assertion.minCount + ', got ' + count);
+      }
+      if (assertion.maxCount !== undefined && count > assertion.maxCount) {
+        failures.push('maxCount: expected at most ' + assertion.maxCount + ', got ' + count);
+      }
+      const needsElement = assertion.textIncludes !== undefined
+        || assertion.textEquals !== undefined
+        || assertion.attribute !== undefined
+        || assertion.value !== undefined;
+      if (needsElement) {
+        const target = matches[assertion.index ?? 0];
+        if (!target) {
+          failures.push('element at index ' + (assertion.index ?? 0) + ' not found');
+        } else {
+          const text = normalize(target.innerText || target.textContent || '');
+          if (assertion.textIncludes !== undefined) {
+            const expected = normalize(assertion.textIncludes);
+            if (!text.includes(expected)) {
+              failures.push('text should include ' + quote(expected) + ', got ' + quote(text.slice(0, 240)));
+            }
+          }
+          if (assertion.textEquals !== undefined) {
+            const expected = normalize(assertion.textEquals);
+            if (text !== expected) {
+              failures.push('text should equal ' + quote(expected) + ', got ' + quote(text.slice(0, 240)));
+            }
+          }
+          if (assertion.attribute !== undefined) {
+            const actual = target.getAttribute(assertion.attribute);
+            if (actual !== assertion.attributeValue) {
+              failures.push('attribute ' + assertion.attribute + ': expected ' + quote(assertion.attributeValue) + ', got ' + quote(actual));
+            }
+          }
+          if (assertion.value !== undefined) {
+            const actual = 'value' in target ? target.value : undefined;
+            if (actual !== assertion.value) {
+              failures.push('value: expected ' + quote(assertion.value) + ', got ' + quote(actual));
+            }
+          }
+        }
+      }
+    }
+    if (assertion.urlIncludes !== undefined && !location.href.includes(assertion.urlIncludes)) {
+      failures.push('url should include ' + quote(assertion.urlIncludes) + ', got ' + quote(location.href));
+    }
+    if (assertion.urlEquals !== undefined && location.href !== assertion.urlEquals) {
+      failures.push('url should equal ' + quote(assertion.urlEquals) + ', got ' + quote(location.href));
+    }
+    if (assertion.titleIncludes !== undefined && !document.title.includes(assertion.titleIncludes)) {
+      failures.push('title should include ' + quote(assertion.titleIncludes) + ', got ' + quote(document.title));
+    }
+    if (assertion.titleEquals !== undefined && document.title !== assertion.titleEquals) {
+      failures.push('title should equal ' + quote(assertion.titleEquals) + ', got ' + quote(document.title));
+    }
+    return { index, name: assertion.name || '', ok: failures.length === 0, failures };
+  });
+}`;
+
+async function runAssertions(assertions) {
+  if (!assertions.length) return [];
+  const raw = await cdp.evaluate(`(${ASSERTION_HELPER})(${JSON.stringify(assertions)})`);
+  return Array.isArray(raw) ? raw : [];
+}
+
 async function runSteps(steps) {
   const outcomes = [];
   for (const step of steps) {
@@ -1014,6 +1183,7 @@ async function runChecks(pageInfo, theme, size) {
     waitFor: null,
     networkIdle: null,
     steps: [],
+    assertions: [],
     screenshots: [],
     cls: null,
     overflow: null,
@@ -1065,6 +1235,19 @@ async function runChecks(pageInfo, theme, size) {
     }
   } else {
     result.finalUrl = url;
+  }
+  if (pageInfo.assertions.length) {
+    try {
+      result.assertions = await runAssertions(pageInfo.assertions);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      result.assertions = pageInfo.assertions.map((assertion, index) => ({
+        index,
+        name: assertion.name || '',
+        ok: false,
+        failures: [`could not evaluate assertions: ${message}`],
+      }));
+    }
   }
   const overflow = await cdp.evaluate("({ docScrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth, bodyScrollWidth: document.body.scrollWidth })");
   result.overflow = {
@@ -1163,6 +1346,13 @@ async function runChecks(pageInfo, theme, size) {
   const failedStep = result.steps.find((step) => step.status === 'error');
   if (failedStep) {
     flags.steps = `${failedStep.type}${failedStep.selector ? `(${failedStep.selector})` : ''}: ${failedStep.error}`.slice(0, 180);
+  }
+  const failedAssertions = result.assertions.filter((assertion) => !assertion.ok);
+  if (failedAssertions.length) {
+    const first = failedAssertions[0];
+    const label = first.name || `#${first.index + 1}`;
+    const detail = first.failures?.[0] || 'assertion failed';
+    flags.assertions = `${failedAssertions.length}/${result.assertions.length} failed: ${label}: ${detail}`.slice(0, 180);
   }
   if (result.exceptions.length) flags.exceptions = result.exceptions.slice(0, 3);
   result.flags = flags;
@@ -1279,6 +1469,7 @@ async function main() {
         waitFor: page.waitFor === undefined ? WAIT_FOR : page.waitFor,
         wait: page.wait ?? WAIT_MS,
         steps: page.steps,
+        assertions: page.assertions,
       })),
       sizes: SIZES,
       themes: THEME_LIST,

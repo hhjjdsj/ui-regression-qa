@@ -20,12 +20,15 @@ This is the concrete recipe for `E:\Astro-code\ze-map-site` as of 2027-01-01. Ve
   python -m http.server 8794 --bind 127.0.0.1 --directory dist
   ```
 
-- The build regenerates tracked files. Before committing source changes, restore generated content:
+- The build regenerates tracked files. Before committing source changes, restore only the generated **tracked** files, then review anything untracked:
 
   ```powershell
-  git checkout -- src/content/maps data/contributors.json
-  git clean -fdq src/content/maps
+  git status --short -- src/content/maps data/contributors.json
+  git restore -- src/content/maps data/contributors.json
+  git status --short -- src/content/maps
   ```
+
+  Do not run `git clean` on `src/content/maps`. Untracked files there may be real map-authoring data, not build artifacts. If you have confirmed that specific untracked paths are generated output, remove only those explicit paths; never clean the whole content directory with `git clean -f`.
 
 - Production: `https://ze-map.cn`. The site supports `?theme=light` and `?theme=dark`.
 
@@ -72,7 +75,14 @@ Search and other late DOM is more reliable with a visible-selector wait than one
     { "path": "/", "waitFor": ".change-item" },
     { "path": "/maps/" },
     { "path": "/maps/ze_dreamin/", "waitFor": ".detail-stats" },
-    { "path": "/search/?q=%E6%A2%A6%E4%B9%8B%E9%9F%B5", "waitFor": ".pf-result", "wait": 800 },
+    {
+      "path": "/search/?q=%E6%A2%A6%E4%B9%8B%E9%9F%B5",
+      "waitFor": ".pf-result",
+      "wait": 800,
+      "assertions": [
+        { "name": "search results are present", "selector": ".pf-result", "minCount": 1 }
+      ]
+    },
     { "path": "/account/", "wait": 1500 },
     { "path": "/changelogs/", "waitFor": ".upd-item" },
     { "path": "/updates/", "waitFor": ".uf-item" }
@@ -105,6 +115,9 @@ The header account trigger is `#am-btn` and its panel is `#am-panel`. Use a sepa
       "steps": [
         { "type": "click", "selector": "#am-btn" },
         { "type": "waitFor", "selector": "#am-panel" }
+      ],
+      "assertions": [
+        { "name": "account panel is open", "selector": "#am-panel", "attribute": "hidden", "attributeValue": null }
       ]
     }
   ]
@@ -119,6 +132,8 @@ node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
 ```
 
 The final checks then run with the account panel open (`dialogs.active` should be 1). On a local static build this panel is the guest/login form; no sign-in is performed. For a signed-in state, launch (or reuse) a browser that already has a session and attach with `--cdp <port>` plus `--base https://ze-map.cn`. The helper does not store credentials.
+
+These assertions only prove the final rendered fact they name (for example, that the search DOM has at least one result or that the account panel is open). They do not prove result relevance, data integrity, or persistence; keep those checks in site-owned API/data tests.
 
 ## Known local caveats
 

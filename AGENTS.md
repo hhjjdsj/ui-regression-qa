@@ -14,7 +14,7 @@ Quick orientation:
   ```
 
 - The helper serves `dist`, launches a fresh headless browser, runs DOM / contrast / CLS / focus / row-click checks, writes its report, and closes both again.
-- Per-page `--config` entries can set `waitFor`, `wait`, and in-page interaction `steps`; the final checks and screenshots run after those steps. Run `node tests/smoke.mjs` to exercise the feature.
+- Per-page `--config` entries can set `waitFor`, `wait`, in-page interaction `steps`, and semantic `assertions`; the final checks and screenshots run after those steps. Run `node tests/smoke.mjs` to exercise the features.
 - It records evidence; it does not make design decisions. Do not turn a heuristic or a personal preference into a defect without reproducing it.
 - Do not change the product under test unless the user asked for a fix; this repository is QA tooling, not a redesign brief.
 
