@@ -290,6 +290,7 @@ node tests/visual.mjs
 | Path | Purpose |
 |---|---|
 | `LICENSE` | MIT project license |
+| `CHANGELOG.md` | Version history |
 | `SKILL.md` | Agent-facing instructions, acceptance thresholds, and evidence contract |
 | `AGENTS.md` | Fallback pointer for agents that read `AGENTS.md` instead of Agent Skills |
 | `assets/browser-qa.mjs` | Headless browser QA runner |

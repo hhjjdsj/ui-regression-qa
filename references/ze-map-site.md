@@ -4,7 +4,7 @@ title: ZE map site QA recipe
 
 # ZE map site — QA recipe
 
-This is the concrete recipe for `E:\Astro-code\ze-map-site` as of 2027-01-01. Verify paths and tools if the project moves.
+This is the concrete recipe for `E:\Astro-code\ze-map-site` as of 2027-01-01. Verify paths and tools if the project moves. Keep generic runner behavior in `README.md`/`SKILL.md`; the paths, selectors, and local caveats here are intentionally project/machine-specific.
 
 ## Build and serve
 
@@ -180,3 +180,27 @@ node "$env:USERPROFILE\.dsh\skills\ui-regression-qa\assets\browser-qa.mjs" `
 ```
 
 Do not combine production content that requires login with a guest-only check and call the signed-in state verified.
+
+## Quality gate notes (evaluated, not installed)
+
+As of 2027-01-01 the site repository already has:
+
+- `.github/workflows/build-check.yml` on pull requests: content verification, cover checks, build, MDX drift, shader checks, and link checks;
+- `.github/workflows/deploy.yml` on `main`: build, Cloudflare deploy, and an HTTP/content smoke test.
+
+It does not currently run browser UI QA. A minimal next step would be a workflow step after `npm run build` that checks out a pinned `ui-regression-qa` commit and runs a small deterministic page set:
+
+```yaml
+- name: Browser UI QA
+  run: |
+    git clone --depth 1 https://github.com/hhjjdsj/ui-regression-qa.git .qa-skill
+    node .qa-skill/assets/browser-qa.mjs \
+      --dist dist \
+      --page "/" --page "/search/?q=%E6%A2%A6%E4%B9%8B%E9%9F%B5" \
+      --sizes 1440x1000,390x844 --themes light,dark \
+      --wait 3500 --network-idle 500 \
+      --row-selectors ".change-item,.uf-item,.pf-result" \
+      --strict --out ui-qa.json
+```
+
+Pin a full commit hash when this is installed rather than cloning a moving branch, and upload `ui-qa.json` as a workflow artifact. Start with selector/assertion checks; add visual baselines only after the page set is stable and dynamic regions have masks. Leave `/edit/ze_dreamin/` out until the known local `/terr` image 404 behavior is verified on the runner. A PR comment/report is a separate formatter step (requires `pull-requests: write`); the runner itself outputs JSON and summary flags, not a comment.
