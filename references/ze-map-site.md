@@ -143,6 +143,7 @@ These assertions only prove the final rendered fact they name (for example, that
 - Search uses Pagefind; results arrive asynchronously from a worker. `--network-idle` alone does not see worker Fetch requests, so use a page-specific `waitFor: ".pf-result"` or give it at least 3–4 seconds. If the site later exposes a readiness flag, `waitExpression` is the most direct option.
 - Detail pages with videos may fill captions/titles from a later API call. Use a `waitFor` selector for the late block, increase `--wait`, or verify the state on production.
 - Use the helper's `--themes` rather than manually appending theme parameters.
+- Visual baselines are optional and viewport-only. For this site, compare a small, deterministic page set and mask changing regions (dates, galleries, account timestamps, or other live content); baselines are tied to the local renderer, fonts, and zoom/device scale.
 
 ## Current selectors worth checking
 

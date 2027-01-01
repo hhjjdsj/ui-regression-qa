@@ -29,3 +29,6 @@ jobs:
 
       - name: Reliability regressions
         run: node tests/reliability.mjs
+
+      - name: Visual baseline regressions
+        run: node tests/visual.mjs

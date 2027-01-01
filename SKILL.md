@@ -1,10 +1,10 @@
 ---
 name: ui-regression-qa
-description: "Run repeatable browser QA on a built web UI: responsive overflow at 320/390/768/1440, color contrast, CLS, keyboard focus, full-row click coverage, baseline DOM accessibility, async state checks, and configurable page assertions. Use after layout, theme, interaction, or loading-state changes; when asked to QA, test, or regression-check a page; or before deploying a UI fix."
+description: "Run repeatable browser QA on a built web UI: responsive overflow at 320/390/768/1440, color contrast, CLS, keyboard focus, full-row click coverage, baseline DOM accessibility, async state checks, configurable page assertions, and optional visual baseline comparisons. Use after layout, theme, interaction, or loading-state changes; when asked to QA, test, or regression-check a page; or before deploying a UI fix."
 compatibility: "Requires Node.js 22+ and a local Chromium browser (Microsoft Edge or Google Chrome). The helper launches the browser headlessly."
 license: MIT
 metadata:
-  version: "1.4.0"
+  version: "1.5.0"
   source: "https://github.com/hhjjdsj/ui-regression-qa"
 ---
 
@@ -14,13 +14,14 @@ The rendered browser is the source of truth. Source inspection guides what to te
 
 ## Scope
 
-A clean result is preflight evidence, not release approval. This skill cannot establish that search/map data is semantically correct, that writes persist, that unconfigured or signed-in states work, or that the UI meets full WCAG, cross-browser, and performance expectations. Use page-level `assertions` where useful, but keep data/API/journey tests site-owned. Report exit code 0 as "no detected preflight flags under the tested matrix", never as "quality approved".
+A clean result is preflight evidence, not release approval. This skill cannot establish that search/map data is semantically correct, that writes persist, that unconfigured or signed-in states work, or that the UI meets full WCAG, cross-browser, and performance expectations. Visual comparison is pixel-only and environment-sensitive. Use page-level `assertions` where useful, but keep data/API/journey tests site-owned. Report exit code 0 as "no detected preflight flags under the tested matrix", never as "quality approved".
 
 This skill supplies runtime checks and evidence. Pair it with a design-review workflow for visual direction, copy, or design judgment (for example, the `anti-ai-frontend` skill if your host has it) rather than treating this file as a redesign guide. Do not turn personal taste or a heuristic into a "defect" without reproduction.
 
 ## Bundled files
 
 - `assets/browser-qa.mjs` — headless-browser runner. It can serve `dist`, launch a fresh Edge/Chrome, run checks, write a JSON report, and close both again.
+- `assets/png-compare.mjs` — dependency-free PNG decode/compare helpers used for optional viewport visual baselines.
 - `assets/check-dom.js` — baseline DOM audit (overflow, images, labels, heading order, duplicate IDs, small targets, tiny text).
 - `assets/axe.min.js` — axe-core 4.10.2 (MPL-2.0; see `assets/LICENSE-axe-core.txt`).
 - `references/field-notes.md` — calibration, false positives, and fixes that have held up.
@@ -61,6 +62,7 @@ This skill supplies runtime checks and evidence. Pair it with a design-review wo
 - Use `--base https://example.com` to test an existing server or production; no local server starts.
 - `--wait` is the extra delay after the load and wait conditions. Use `--network-idle <ms>` for late Fetch/XHR data, `--wait-for <selector>` for visible DOM, or `--wait-expression <js>` for an application readiness flag (for example `window.__APP_READY__ === true`) when worker-driven data has no reliable selector yet. Use `--config qa-pages.json` for per-page `waitFor` / `waitExpression` / `wait` / `steps` / `assertions`; see the README for the small JSON shape.
 - `--screenshots <dir>` saves viewport PNGs; add `--screenshot-full` for full-page captures (capped at 16000 px). Captures happen before row-click scrolling.
+- Optional visual baselines: `--visual-baseline <dir>` compares matching viewport PNGs; `--visual-diff <dir>` writes diff PNGs for failures. Use `--visual-threshold <ratio>` (default 0.001), `--visual-color-threshold <n>` (default 16), and `--visual-mask <selector>` or page config `visualMasks` for dynamic regions. Baseline and current screenshot directories must differ; missing baselines/differences are `visual` flags. Full-page PNGs are not compared.
 - `--axe-mode full` runs all axe rules; the default `contrast` runs only `color-contrast`.
 - `--themes none` appends no theme query parameter.
 - `--browser <path>` overrides auto-detection. `--cdp <port>` attaches to an existing DevTools browser (the caller owns its lifecycle).
@@ -139,6 +141,7 @@ A useful QA report states:
 - a reproducible sample (selector, dimensions, CLS sources, focus stop, axe node);
 - assertion results when semantic assertions were configured;
 - screenshot paths when screenshots were captured;
+- visual baseline/current paths and diff metrics when visual comparison was configured;
 - which items are false positives or unverified (for example, a missing local API);
 - the post-fix regression and production verification, if deployed.
 

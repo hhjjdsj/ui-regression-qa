@@ -13,10 +13,10 @@ It packages checks that are easy to skip in manual review:
 - whole-row click coverage
 - keyboard focus samples
 - active dialogs and uncaught JS exceptions
-- optional Fetch/XHR network-idle and visible-selector waits for async content
+- optional Fetch/XHR network-idle, visible-selector, and JavaScript readiness waits for async content
 - optional per-page interaction steps (click, fill, press, waitFor, wait)
 - optional page-level semantic assertions (DOM, URL, title)
-- optional viewport and full-page screenshots per size and theme
+- optional viewport and full-page screenshots, plus viewport baseline pixel comparison
 
 The repository root **is** the skill bundle (`ui-regression-qa/`). `SKILL.md` is the agent-facing skill definition; `assets/browser-qa.mjs` is the standalone runner. The frontmatter follows the [Agent Skills specification](https://agentskills.io/specification). Keep the directory name `ui-regression-qa` so it matches the skill name.
 
@@ -31,6 +31,7 @@ It does **not** by itself prove:
 - that unconfigured states (empty, error, loading, signed-in, partial data) are sound;
 - full WCAG/ARIA conformance, screen-reader behavior, or complete keyboard interaction;
 - cross-browser rendering, performance, or production behavior (use `--base` for a production check).
+- that pixel-similar screenshots are semantically correct; visual baselines are pixel comparisons and need masks for dynamic content and a consistent rendering environment.
 
 Use it to catch visible UI breakage and make a regression reproducible; use site-owned semantic tests for product correctness. Exit code 0 by itself should not approve a deploy.
 
@@ -228,11 +229,47 @@ These conditions verify rendered DOM, URL, and title only. They do not verify AP
 --screenshots "$env:TEMP\qa-shots" --screenshot-full
 ```
 
-`--screenshots <dir>` saves a viewport PNG for every page/size/theme combination. `--screenshot-full` additionally saves a full-page PNG and requires `--screenshots`. Files are named `<page-slug>-<short-hash>-<size>-<theme>-viewport.png` and `-full.png`; the short hash keeps names stable while avoiding collisions between similar paths. Captures happen after the configured waits and interaction steps, and before the row-click check scrolls the page. Full-page captures are capped at 16000 px and do not necessarily trigger lazy images below the fold.
+`--screenshots <dir>` saves a viewport PNG for every page/size/theme combination. `--screenshot-full` additionally saves a full-page PNG and requires `--screenshots`. Files are named `<page-slug>-<short-hash>-<size>-<theme>-viewport.png` and `-full.png`; the short hash is derived from the page path plus the effective wait, network-idle, and step state, so two states of the same URL do not overwrite each other and a changed step configuration does not silently compare against the wrong baseline. Captures happen after the configured waits and interaction steps, and before the row-click check scrolls the page. Full-page captures are capped at 16000 px and do not necessarily trigger lazy images below the fold.
+
+### Visual comparison
+
+Viewport screenshots can be compared against a baseline directory. Create baselines first without `--visual-baseline`, review them, then compare from a different screenshot directory:
+
+```powershell
+# 1. Capture baselines; no comparison yet
+node "<path-to-ui-regression-qa>/assets/browser-qa.mjs" `
+  --dist dist --page "/" --page "/maps/" `
+  --sizes 1440x1000,390x844 --themes light,dark `
+  --screenshots .qa/baseline --out .qa/baseline-report.json
+
+# 2. Compare current viewport screenshots
+node "<path-to-ui-regression-qa>/assets/browser-qa.mjs" `
+  --dist dist --page "/" --page "/maps/" `
+  --sizes 1440x1000,390x844 --themes light,dark `
+  --screenshots .qa/current `
+  --visual-baseline .qa/baseline `
+  --visual-diff .qa/diff `
+  --out .qa/qa-report.json
+```
+
+Options and behavior:
+
+- The current screenshot directory must differ from the baseline directory. `--visual-baseline` requires `--screenshots`, and `--visual-diff` requires `--visual-baseline`.
+- Only **viewport** images are compared. Full-page images are still saved when `--screenshot-full` is used, but are for human inspection.
+- `--visual-threshold <ratio>` is the maximum changed-pixel fraction, default `0.001` (0.1% of unmasked pixels). `--visual-color-threshold <n>` is the per-channel difference that counts as a changed pixel, default `16` on a 0-255 scale. A pixel changes when its largest RGBA channel delta exceeds the color threshold.
+- A missing baseline, a dimension mismatch, an all-masked comparison, or a difference above the threshold creates a hard `visual` flag. Invalid mask selectors create a separate `visualMask` flag. Full metrics are in `result.visual`.
+- `--visual-diff <dir>` writes a diff PNG for failed comparisons: changed pixels red, masked regions dark blue, unchanged context dim gray. Update a baseline only by reviewing and replacing the approved file in the baseline directory.
+
+Masks:
+
+- `--visual-mask <selector>` is repeatable; page config `visualMasks` adds selectors for one page. All masks apply to the visual comparison only and each is padded by one pixel.
+- Mask rectangles are read from the current page at screenshot time. Mask things that legitimately change between runs (clocks, avatars, active map tiles, randomized content). If layout shifts, masks may not cover the old position, so keep baselines in a stable environment.
+- Baselines are tied to browser version, OS, fonts, zoom/device scale, and theme. Compare in the same environment; regenerate baselines after intentional UI changes.
+- This is a pixel comparison, not a perceptual or semantic visual judgment. A green visual diff still needs human or design-rule review for visual quality.
 
 ## Example report fields
 
-Each combination records the page/final URL, size, theme, selector/expression/network-idle wait results, network diagnostics, step outcomes, assertion results, screenshot paths, CLS and its source entries, overflow metrics, DOM baseline summary, row-click point coverage, active dialog count, axe violations, and uncaught exceptions. `summary.flaggedResults` lists the combinations with hard flags.
+Each combination records the page/final URL, size, theme, selector/expression/network-idle wait results, network diagnostics, step outcomes, assertion results, visual comparison metrics, screenshot paths, CLS and its source entries, overflow metrics, DOM baseline summary, row-click point coverage, active dialog count, axe violations, and uncaught exceptions. `summary.flaggedResults` lists the combinations with hard flags.
 
 Network diagnostics are in `result.network`: `httpErrorCount`, `failedCount`, and capped `httpErrors` / `failed` samples with URL, type, method, status or error text. They cover all request types, including images and APIs, and are **diagnostics, not hard flags by default**; local static builds and expected API errors would otherwise create noise. A canceled request is marked with `canceled: true`. Inspect them, or validate the specific API/data behavior with site-owned tests.
 
@@ -243,9 +280,10 @@ Run the suites locally with Node 22+ and Edge/Chrome installed:
 ```sh
 node tests/smoke.mjs
 node tests/reliability.mjs
+node tests/visual.mjs
 ```
 
-`smoke.mjs` covers clean/broken flags, row-click coverage, screenshots, a BOM-prefixed per-page config with selector/expression waits, interaction steps, passing semantic assertions, and separate hard flags for failing steps/assertions. `reliability.mjs` covers selector/expression timeouts, the global readiness expression, HTTP error diagnostics, and fail-fast config validation. GitHub Actions runs both on Ubuntu with Node 22.
+`smoke.mjs` covers clean/broken flags, row-click coverage, screenshots, a BOM-prefixed per-page config with selector/expression waits, interaction steps, passing semantic assertions, and separate hard flags for failing steps/assertions. `reliability.mjs` covers selector/expression timeouts, the global readiness expression, HTTP error diagnostics, and fail-fast config validation. `visual.mjs` covers baseline creation, pass/fail comparison, missing baselines, diff images, and CLI/page-config masks. GitHub Actions runs all three on Ubuntu with Node 22.
 
 ## Files
 
@@ -255,13 +293,14 @@ node tests/reliability.mjs
 | `SKILL.md` | Agent-facing instructions, acceptance thresholds, and evidence contract |
 | `AGENTS.md` | Fallback pointer for agents that read `AGENTS.md` instead of Agent Skills |
 | `assets/browser-qa.mjs` | Headless browser QA runner |
+| `assets/png-compare.mjs` | Dependency-free PNG decode/encode and viewport pixel comparison |
 | `assets/check-dom.js` | Baseline DOM audit script (from the local `anti-ai-frontend` skill) |
 | `assets/axe.min.js` | axe-core 4.10.2, MPL-2.0 |
 | `references/field-notes.md` | False positives, calibration, and fixes that held up |
 | `references/ze-map-site.md` | Concrete recipe for the ZE map site |
 | `assets/LICENSE-axe-core.txt` | axe-core license text |
-| `tests/` | Fixture pages, `tests/smoke.mjs`, and `tests/reliability.mjs` |
-| `.github/workflows/ci.yml` | GitHub Actions smoke and reliability tests |
+| `tests/` | Fixture pages, smoke, reliability, and visual suites |
+| `.github/workflows/ci.yml` | GitHub Actions smoke, reliability, and visual tests |
 
 ## Notes
 

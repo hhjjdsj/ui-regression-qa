@@ -16,6 +16,7 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { comparePngs } from './png-compare.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(HERE, '..');
@@ -81,7 +82,7 @@ Late content and per-page waits:
   --wait-expression-timeout <ms>  Maximum expression wait. Default: 15000.
   --config <file>          JSON page list for per-page waits. Accepts a page array or
                            {"pages": [...]}; each entry may have path, waitFor,
-                           waitExpression, wait, steps, and assertions.
+                           waitExpression, wait, steps, assertions, and visualMasks.
                            Example: [{"path":"/","waitFor":".ready","steps":[
                              {"type":"click","selector":".menu-button"}]}]
                            Steps: click (selector[, index]), waitFor (selector[, timeoutMs]),
@@ -106,6 +107,14 @@ Checks:
 Capture:
   --screenshots <dir>      Save a viewport screenshot for each page/size/theme.
   --screenshot-full        Also save full-page screenshots (requires --screenshots).
+
+Visual comparison:
+  --visual-baseline <dir>  Compare each viewport screenshot with the matching
+                           <dir>/<filename>.png baseline. Requires --screenshots.
+  --visual-diff <dir>      Write diff PNGs for failed comparisons. Requires --visual-baseline.
+  --visual-threshold <ratio>  Maximum fraction of changed pixels, 0..1. Default: 0.001.
+  --visual-color-threshold <n>  Per-channel difference that counts as changed, 0..255. Default: 16.
+  --visual-mask <selector> Ignore matching elements during comparison; repeatable.
 
 Output:
   --out <file>             Write the JSON report to this file and print a compact summary.
@@ -278,6 +287,7 @@ function normalizePage(input, label) {
       wait: undefined,
       steps: [],
       assertions: [],
+      visualMasks: [],
     };
   }
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -315,7 +325,17 @@ function normalizePage(input, label) {
     if (!Array.isArray(input.assertions)) fatal(`${label}.assertions must be an array.`);
     assertions = input.assertions.map((assertion, index) => normalizeAssertion(assertion, `${label}.assertions[${index}]`));
   }
-  return { path: input.path, waitFor, waitExpression, wait, steps, assertions };
+  let visualMasks = [];
+  if (Object.prototype.hasOwnProperty.call(input, 'visualMasks')) {
+    if (!Array.isArray(input.visualMasks)) fatal(`${label}.visualMasks must be an array of CSS selectors.`);
+    visualMasks = input.visualMasks.map((mask, index) => {
+      if (typeof mask !== 'string' || !mask.trim()) {
+        fatal(`${label}.visualMasks[${index}] must be a non-empty CSS selector string.`);
+      }
+      return mask.trim();
+    });
+  }
+  return { path: input.path, waitFor, waitExpression, wait, steps, assertions, visualMasks };
 }
 
 function loadConfigPages(file) {
@@ -357,8 +377,23 @@ const AXE_MODE = arg('--axe-mode', 'contrast');
 const CONFIG_PATH = arg('--config', null);
 const SCREENSHOT_DIR = arg('--screenshots', null) ? path.resolve(arg('--screenshots')) : null;
 const SCREENSHOT_FULL = has('--screenshot-full');
+const VISUAL_BASELINE = arg('--visual-baseline', null) ? path.resolve(arg('--visual-baseline')) : null;
+const VISUAL_DIFF = arg('--visual-diff', null) ? path.resolve(arg('--visual-diff')) : null;
+const VISUAL_THRESHOLD = numberArg('--visual-threshold', 0.001);
+const VISUAL_COLOR_THRESHOLD = numberArg('--visual-color-threshold', 16);
+const VISUAL_MASKS = argsOf('--visual-mask').map((mask) => mask.trim()).filter(Boolean);
 if (!['contrast', 'full'].includes(AXE_MODE)) fatal('--axe-mode must be contrast or full.');
 if (SCREENSHOT_FULL && !SCREENSHOT_DIR) fatal('--screenshot-full requires --screenshots <dir>.');
+if (VISUAL_THRESHOLD > 1) fatal('--visual-threshold must be between 0 and 1.');
+if (VISUAL_COLOR_THRESHOLD > 255) fatal('--visual-color-threshold must be between 0 and 255.');
+if (VISUAL_BASELINE && !SCREENSHOT_DIR) fatal('--visual-baseline requires --screenshots <dir>.');
+if (VISUAL_DIFF && !VISUAL_BASELINE) fatal('--visual-diff requires --visual-baseline <dir>.');
+if (VISUAL_BASELINE && SCREENSHOT_DIR === VISUAL_BASELINE) {
+  fatal('--screenshots and --visual-baseline must be different directories.');
+}
+if (VISUAL_BASELINE && VISUAL_DIFF && VISUAL_DIFF === VISUAL_BASELINE) {
+  fatal('--visual-diff must not be the same directory as --visual-baseline.');
+}
 const CONFIG_PAGES = CONFIG_PATH ? loadConfigPages(CONFIG_PATH) : [];
 const PAGES = [
   ...CLI_PAGES.map((page, index) => normalizePage(page, `--page #${index + 1}`)),
@@ -406,8 +441,8 @@ function urlFor(page, theme) {
   return u.href;
 }
 
-function screenshotBasePath(page, size, theme) {
-  const pagePath = String(page);
+function screenshotBasePath(pageInfo, size, theme) {
+  const pagePath = String(pageInfo.path);
   const slug = pagePath
     .replace(/^\/+|\/+$/g, '')
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
@@ -415,7 +450,15 @@ function screenshotBasePath(page, size, theme) {
     .replace(/^-+|-+$/g, '')
     .slice(0, 80) || 'root';
   const themePart = String(theme).replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 24) || 'default';
-  const digest = createHash('sha1').update(pagePath).digest('hex').slice(0, 8);
+  const state = {
+    path: pageInfo.path,
+    waitFor: pageInfo.waitFor === undefined ? WAIT_FOR : pageInfo.waitFor,
+    waitExpression: pageInfo.waitExpression === undefined ? WAIT_EXPRESSION : pageInfo.waitExpression,
+    wait: pageInfo.wait ?? WAIT_MS,
+    networkIdle: NETWORK_IDLE_MS,
+    steps: pageInfo.steps,
+  };
+  const digest = createHash('sha1').update(JSON.stringify(state)).digest('hex').slice(0, 8);
   return path.join(SCREENSHOT_DIR, `${slug}-${digest}-${size.label}-${themePart}`);
 }
 
@@ -1179,6 +1222,98 @@ async function runAssertions(assertions) {
   return Array.isArray(raw) ? raw : [];
 }
 
+const MASK_RECT_HELPER = String.raw`(selectors) => {
+  const rects = [];
+  const errors = [];
+  for (const selector of selectors) {
+    let matches;
+    try {
+      matches = document.querySelectorAll(selector);
+    } catch (error) {
+      errors.push({ selector, error: error.message });
+      continue;
+    }
+    for (const el of matches) {
+      const cs = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      if (cs.display === 'none' || cs.visibility === 'hidden' || r.width <= 0 || r.height <= 0) continue;
+      const x1 = Math.max(0, r.left);
+      const y1 = Math.max(0, r.top);
+      const x2 = Math.min(innerWidth, r.right);
+      const y2 = Math.min(innerHeight, r.bottom);
+      if (x2 <= x1 || y2 <= y1) continue;
+      rects.push({ selector, x: x1, y: y1, width: x2 - x1, height: y2 - y1 });
+      if (rects.length >= 200) return { rects, errors };
+    }
+  }
+  return { rects, errors };
+}`;
+
+async function createVisualComparison(base, pageInfo) {
+  const currentPath = `${base}-viewport.png`;
+  const baselinePath = path.join(VISUAL_BASELINE, path.basename(currentPath));
+  const visual = {
+    baseline: baselinePath,
+    current: currentPath,
+    baselineMissing: false,
+    compared: false,
+    passed: false,
+    masks: [],
+    maskErrors: [],
+  };
+  const selectors = [...VISUAL_MASKS, ...pageInfo.visualMasks];
+  if (selectors.length) {
+    try {
+      const collected = await cdp.evaluate(`(${MASK_RECT_HELPER})(${JSON.stringify(selectors)})`);
+      visual.masks = Array.isArray(collected?.rects) ? collected.rects : [];
+      visual.maskErrors = Array.isArray(collected?.errors) ? collected.errors : [];
+    } catch (error) {
+      visual.maskErrors.push({
+        selector: null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (!fs.existsSync(baselinePath)) {
+    visual.baselineMissing = true;
+    visual.error = 'baseline missing';
+    return visual;
+  }
+  try {
+    const baseline = fs.readFileSync(baselinePath);
+    const current = fs.readFileSync(currentPath);
+    const compared = comparePngs(baseline, current, {
+      threshold: VISUAL_THRESHOLD,
+      colorThreshold: VISUAL_COLOR_THRESHOLD,
+      masks: visual.masks,
+      makeDiff: Boolean(VISUAL_DIFF),
+    });
+    Object.assign(visual, {
+      compared: true,
+      width: compared.width,
+      height: compared.height,
+      currentWidth: compared.currentWidth,
+      currentHeight: compared.currentHeight,
+      dimensionMismatch: Boolean(compared.dimensionMismatch),
+      threshold: compared.threshold,
+      colorThreshold: compared.colorThreshold,
+      comparedPixels: compared.comparedPixels,
+      maskedPixels: compared.maskedPixels,
+      diffPixels: compared.diffPixels,
+      diffRatio: compared.diffRatio,
+      passed: compared.passed,
+    });
+    if (compared.diffPng && VISUAL_DIFF) {
+      const diffPath = path.join(VISUAL_DIFF, `${path.basename(base)}-diff.png`);
+      fs.writeFileSync(diffPath, compared.diffPng);
+      visual.diffImage = diffPath;
+    }
+  } catch (error) {
+    visual.error = error instanceof Error ? error.message : String(error);
+  }
+  return visual;
+}
+
 async function runSteps(steps) {
   const outcomes = [];
   for (const step of steps) {
@@ -1275,6 +1410,7 @@ async function runChecks(pageInfo, theme, size) {
     steps: [],
     assertions: [],
     screenshots: [],
+    visual: null,
     cls: null,
     overflow: null,
     dom: null,
@@ -1352,10 +1488,11 @@ async function runChecks(pageInfo, theme, size) {
   };
 
   if (SCREENSHOT_DIR) {
-    const base = screenshotBasePath(page, size, theme);
+    const base = screenshotBasePath(pageInfo, size, theme);
     try {
       await cdp.captureScreenshot(`${base}-viewport.png`, false);
       result.screenshots.push({ kind: 'viewport', path: `${base}-viewport.png` });
+      if (VISUAL_BASELINE) result.visual = await createVisualComparison(base, pageInfo);
       if (SCREENSHOT_FULL) {
         const full = await cdp.captureScreenshot(`${base}-full.png`, true);
         result.screenshots.push({ kind: 'full', path: `${base}-full.png`, truncated: Boolean(full.truncated) });
@@ -1364,6 +1501,9 @@ async function runChecks(pageInfo, theme, size) {
     } catch (error) {
       result.screenshotError = error instanceof Error ? error.message : String(error);
       result.notes.push(`Screenshot capture failed: ${result.screenshotError}`);
+      if (VISUAL_BASELINE && !result.visual) {
+        result.visual = { compared: false, passed: false, error: 'viewport screenshot failed' };
+      }
     }
   }
 
@@ -1461,6 +1601,20 @@ async function runChecks(pageInfo, theme, size) {
     const detail = first.failures?.[0] || 'assertion failed';
     flags.assertions = `${failedAssertions.length}/${result.assertions.length} failed: ${label}: ${detail}`.slice(0, 180);
   }
+  if (result.visual) {
+    const visual = result.visual;
+    if (visual.error) flags.visual = `visual: ${visual.error}`.slice(0, 180);
+    else if (visual.dimensionMismatch) {
+      flags.visual = `dimension mismatch: baseline ${visual.width}x${visual.height}, current ${visual.currentWidth}x${visual.currentHeight}`;
+    } else if (!visual.passed) {
+      if (!visual.comparedPixels) flags.visual = 'all compared pixels are masked';
+      else flags.visual = `${(visual.diffRatio * 100).toFixed(3)}% pixels differ (threshold ${(visual.threshold * 100).toFixed(3)}%)`;
+    }
+    if (visual.maskErrors?.length) {
+      const first = visual.maskErrors[0];
+      flags.visualMask = `${first.selector ? `${first.selector}: ` : ''}${first.error}`.slice(0, 180);
+    }
+  }
   if (result.exceptions.length) flags.exceptions = result.exceptions.slice(0, 3);
   result.flags = flags;
 
@@ -1538,6 +1692,18 @@ async function main() {
       fatal(`Cannot create screenshots directory ${SCREENSHOT_DIR}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
+  if (VISUAL_BASELINE) {
+    if (!fs.existsSync(VISUAL_BASELINE) || !fs.statSync(VISUAL_BASELINE).isDirectory()) {
+      fatal(`--visual-baseline directory not found: ${VISUAL_BASELINE}`);
+    }
+  }
+  if (VISUAL_DIFF) {
+    try {
+      fs.mkdirSync(VISUAL_DIFF, { recursive: true });
+    } catch (error) {
+      fatal(`Cannot create visual-diff directory ${VISUAL_DIFF}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   if (!NO_AXE) {
     axePath = resolveAsset(arg('--axe', null), 'axe.min.js');
@@ -1578,6 +1744,7 @@ async function main() {
         wait: page.wait ?? WAIT_MS,
         steps: page.steps,
         assertions: page.assertions,
+        visualMasks: page.visualMasks,
       })),
       sizes: SIZES,
       themes: THEME_LIST,
@@ -1589,6 +1756,13 @@ async function main() {
       networkIdleMs: NETWORK_IDLE_MS,
       networkIdleTimeoutMs: NETWORK_IDLE_TIMEOUT_MS,
       screenshots: SCREENSHOT_DIR ? { dir: SCREENSHOT_DIR, fullPage: SCREENSHOT_FULL } : null,
+      visual: VISUAL_BASELINE ? {
+        baseline: VISUAL_BASELINE,
+        diffDir: VISUAL_DIFF,
+        threshold: VISUAL_THRESHOLD,
+        colorThreshold: VISUAL_COLOR_THRESHOLD,
+        masks: VISUAL_MASKS,
+      } : null,
       node: process.version,
       axe: axeSource ? { path: axePath, mode: AXE_MODE } : null,
       checkDom: checkDomSource ? checkDomPath : null,
