@@ -1,14 +1,17 @@
 ---
 name: ui-regression-qa
-description: "Run repeatable browser QA on a built web UI: responsive overflow at 320/390/768/1440, contrast, CLS, keyboard focus, full-row click coverage, baseline DOM accessibility, and async state checks. Use after layout, theme, interaction, or loading-state changes, or when a project lacks a browser QA harness."
-whenToUse: "Use when asked to QA, test, or regression-check a web page or frontend change; when a request mentions contrast, CLS, 320px reflow, keyboard focus, click targets, or state jumps; or before deploying a UI fix. Pair with anti-ai-frontend for visual direction, copy, and design judgment. This skill supplies runtime evidence, not a redesign."
+description: "Run repeatable browser QA on a built web UI: responsive overflow at 320/390/768/1440, color contrast, CLS, keyboard focus, full-row click coverage, baseline DOM accessibility, and async state checks. Use after layout, theme, interaction, or loading-state changes; when asked to QA, test, or regression-check a page; or before deploying a UI fix."
+compatibility: "Requires Node.js 22+ and a local Chromium browser (Microsoft Edge or Google Chrome). The helper launches the browser headlessly."
+metadata:
+  version: "1.0.0"
+  source: "https://github.com/hhjjdsj/ui-regression-qa"
 ---
 
 # UI Regression QA
 
 The rendered browser is the source of truth. Source inspection guides what to test, but report only what the rendered page proves at a stated viewport, theme, and state.
 
-Use this skill together with `anti-ai-frontend`: that skill covers direction, copy, and design judgment; this one covers repeatable checks and evidence. Do not turn personal taste or a heuristic into a "defect" without reproduction.
+This skill supplies runtime checks and evidence. Pair it with a design-review workflow for visual direction, copy, or design judgment (for example, the `anti-ai-frontend` skill if your host has it) rather than treating this file as a redesign guide. Do not turn personal taste or a heuristic into a "defect" without reproduction.
 
 ## Bundled files
 
@@ -107,7 +110,7 @@ The loading-to-loaded jump is a design state problem, not just a metric:
 4. Rebuild and rerun the failing combination, then rerun the representative matrix so a fix for one width/theme does not break another.
 5. For a deployed fix, run the same page with `--base` on production after the deployment succeeds and record the result.
 
-Do not silently widen scope into a redesign. Pair with `anti-ai-frontend` when the question is copy, visual direction, or product judgment.
+Do not silently widen scope into a redesign. Pair with a design-review workflow (or the `anti-ai-frontend` skill where available) when the question is copy, visual direction, or product judgment.
 
 ## Evidence contract
 
